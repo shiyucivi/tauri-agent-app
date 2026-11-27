@@ -1,7 +1,7 @@
 [package]
 name = "tauri-agent-app"
 version = "0.1.0"
-description = "A blank Tauri application"
+description = "A single-turn AI chat application"
 authors = ["you"]
 edition = "2024"
 
@@ -19,7 +19,16 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2", features = [] }
+async-openai = { version = "0.43", default-features = false, features = ["chat-completion", "native-tls"] }
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["rt-multi-thread", "time"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+url = "2"
 
+[dev-dependencies]
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "net", "io-util"] }
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]

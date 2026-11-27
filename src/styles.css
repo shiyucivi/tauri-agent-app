@@ -1,13 +1,12 @@
-:root {
-  font-family: system-ui, sans-serif;
-  color: #111;
-  background: #fff;
+@import "tailwindcss";
+@import "@nuxt/ui";
+
+@theme {
+  --font-sans: "Segoe UI", system-ui, sans-serif;
 }
 
-body {
-  margin: 0;
-}
-
-#app {
-  min-height: 100vh;
+@layer base {
+  body {
+    @apply bg-default font-sans text-default antialiased;
+  }
 }

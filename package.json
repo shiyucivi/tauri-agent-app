@@ -5,13 +5,23 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc && vite build",
+    "build": "vite build && vue-tsc --noEmit",
     "preview": "vite preview",
+    "test": "node --experimental-strip-types --test tests/model-settings.test.mjs",
     "tauri": "tauri"
   },
   "devDependencies": {
+    "@iconify-json/lucide": "^1.2.160",
     "@tauri-apps/cli": "^2",
+    "@vitejs/plugin-vue": "^6.0.11",
+    "typescript": "~6.0.3",
     "vite": "^8.0.16",
-    "typescript": "~6.0.3"
+    "vue-tsc": "^3.3.14"
+  },
+  "dependencies": {
+    "@nuxt/ui": "^4.13.1",
+    "@tauri-apps/api": "^2.12.5",
+    "tailwindcss": "^4.3.5",
+    "vue": "^3.5.46"
   }
 }

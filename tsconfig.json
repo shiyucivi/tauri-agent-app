@@ -5,6 +5,10 @@
     "module": "ESNext",
     "lib": ["ES2020", "DOM"],
     "types": ["vite/client"],
+    "paths": {
+      "#build/ui": ["./node_modules/.nuxt-ui/ui"],
+      "#build/ui/*": ["./node_modules/.nuxt-ui/ui/*"]
+    },
     "skipLibCheck": true,
 
     /* Bundler mode */
@@ -20,5 +24,5 @@
     "noUnusedParameters": true,
     "noFallthroughCasesInSwitch": true
   },
-  "include": ["src"]
+  "include": ["src/**/*.ts", "src/**/*.vue"]
 }
