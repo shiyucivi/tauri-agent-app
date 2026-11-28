@@ -39,6 +39,7 @@ npm run tauri dev
 
 - `chat_complete.rs`：调用 `chat_complete`，打印模型返回的原始文字。
 - `chat_complete_structured.rs`：调用 `chat_complete_structured`，将 `ActionPlan` 打印为格式化 JSON；模型需支持 JSON Schema 结构化输出。
+- `chat_stream.rs`：调用 `chat_stream`，逐片打印文字并立即刷新终端输出。
 
 在 `src-tauri/.env` 中配置 API 信息。首次使用时可复制 `src-tauri/.env.example` 创建该文件；已有文件直接编辑：
 
@@ -53,15 +54,17 @@ OPENAI_API_KEY=your-api-key
 ```powershell
 cargo run --manifest-path src-tauri/Cargo.toml --example chat_complete
 cargo run --manifest-path src-tauri/Cargo.toml --example chat_complete_structured
+cargo run --manifest-path src-tauri/Cargo.toml --example chat_stream
 ```
 
-两个示例都从固定的 `src-tauri/.env` 路径读取配置，不依赖当前工作目录；同名进程环境变量优先于文件配置。`OPENAI_MODEL` 必填，`OPENAI_BASE_URL` 默认使用上述地址，无需密钥的本地服务可将 `OPENAI_API_KEY` 留空。`.env` 及其环境变体已被 Git 忽略，`.env.example` 可提交。示例会实际请求配置的模型 API。
+所有示例都从固定的 `src-tauri/.env` 路径读取配置，不依赖当前工作目录；同名进程环境变量优先于文件配置。`OPENAI_MODEL` 必填，`OPENAI_BASE_URL` 默认使用上述地址，无需密钥的本地服务可将 `OPENAI_API_KEY` 留空。`.env` 及其环境变体已被 Git 忽略，`.env.example` 可提交。示例会实际请求配置的模型 API。
 
 可在 `--` 后传入自定义消息；不传消息时使用各示例内的默认提示：
 
 ```powershell
 cargo run --manifest-path src-tauri/Cargo.toml --example chat_complete -- "你好，请介绍一下自己。"
 cargo run --manifest-path src-tauri/Cargo.toml --example chat_complete_structured -- "为整理书房制定一个行动计划。"
+cargo run --manifest-path src-tauri/Cargo.toml --example chat_stream -- "你好，请介绍一下自己。"
 ```
 
 ## 构建
