@@ -2,7 +2,7 @@
 
 简单的 AI Agent 对话界面，使用 Tauri 2、Vue 3、Nuxt UI 4、Tailwind CSS 4、Vite、TypeScript 和 Rust。
 
-选择已配置的模型后，输入消息并点击“发送”或按 Enter。前端通过 Tauri 的 complete 命令将配置与本条消息交给 Rust，由 async-openai SDK 完成调用并一次性返回文字。Shift + Enter 换行，空白消息不会发送。消息仅保留在当前页面中，每次请求只包含本条用户消息。
+选择已配置的模型后，输入消息并点击“发送”或按 Enter。前端通过 Tauri 的 chat_stream 命令调用 Rust 流式接口，通过 Channel 接收文字分片并实时追加到同一条 AI 回复中。等待首个分片时显示“正在思考…”，流结束后恢复发送状态；中途失败会保留已有回复并显示错误。Shift + Enter 换行，空白消息不会发送。消息仅保留在当前页面中，每次请求只包含本条用户消息。
 
 主页面左侧栏上方预留历史对话区域，暂不实现历史记录；底部为用户栏。点击用户栏，在悬浮菜单中选择“设置”即可进入设置页面。设置页左侧目前仅有“模型配置”菜单，右侧支持添加、修改或删除模型配置，填写配置名称、模型 ID、OpenAI 兼容 API 根地址和 API Key。无需密钥的本地服务可留空 API Key。
 
@@ -28,8 +28,10 @@ npm run tauri dev
 ## Rust 模型调用
 
 - `api_config::ApiConfig` 包含 `base_url`、`api_key`、`model`，接收前端的 `baseUrl`、`apiKey`、`model`；校验配置后生成 SDK 配置。
-- `llm::complete::chat_complete(config, message)` 返回 `anyhow::Result<String>`，使用 async-openai 的 Chat Completions 接口，只发送一条 user 消息，明确关闭流式返回，返回完整文字，由 `lib.rs` 中的同名 Tauri 命令调用。
+- 前端可调用的 Tauri 命令统一定义在 `commands.rs`，由 `lib.rs` 集中注册。
+- `llm::complete::chat_complete(config, message)` 返回 `anyhow::Result<String>`，使用 async-openai 的 Chat Completions 接口，只发送一条 user 消息，明确关闭流式返回，返回完整文字，由 `commands::chat_complete` 调用。
 - `llm::structured::chat_complete_structured(config, message)` 使用 JSON Schema 约束模型输出，返回 `anyhow::Result<ActionPlan>`。
+- `commands::chat_stream` 调用 `llm::stream::chat_stream`，通过 Tauri Channel 发送 `delta`、`done` 或 `error` 消息；120 秒超时覆盖请求建立和完整响应流。
 - 异步任务运行在 Tauri 的 Tokio 运行时上；请求超时为 120 秒。
 - 日志使用 tracing 与 tracing-subscriber，默认只记录本应用的调用状态，可通过 RUST_LOG 调整级别。应用日志不记录 API Key、请求正文或回复正文。
 
@@ -88,6 +90,7 @@ npm run tauri build
 - `src-tauri/src/llm.rs`：LLM 模块入口。
 - `src-tauri/src/llm/complete.rs`：SDK 单次对话调用和异步命令。
 - `src-tauri/src/llm/structured.rs`：结构化输出调用和行动计划解析。
+- `src-tauri/src/commands.rs`：前端调用的 Tauri 命令、返回值适配及 Channel 消息。
 - `src-tauri/tauri.conf.json`：窗口、应用标识和打包配置。
 
 Windows 开发推荐 Node.js 22.19+（满足 UI 框架间接依赖的版本要求），并需要 Rust MSVC 工具链、Visual Studio C++ 构建工具和 WebView2，详见 [Tauri 环境要求](https://v2.tauri.app/start/prerequisites/)。

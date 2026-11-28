@@ -3,6 +3,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tauri_agent_app_lib::{
     api_config::ApiConfig,
+    commands::{ChatStreamEvent, chat_stream},
     llm::{complete::chat_complete, structured::chat_complete_structured},
 };
 use tokio::{
@@ -13,10 +14,27 @@ use tokio::{
 };
 
 async fn mock_api(status: &str, body: Value) -> (String, JoinHandle<(String, Value)>) {
+    mock_response(status, "application/json", body.to_string()).await
+}
+
+async fn mock_stream(chunks: Vec<Value>) -> (String, JoinHandle<(String, Value)>) {
+    let mut body = String::new();
+    for chunk in chunks {
+        body.push_str(&format!("data: {chunk}\n\n"));
+    }
+    body.push_str("data: [DONE]\n\n");
+    mock_response("200 OK", "text/event-stream", body).await
+}
+
+async fn mock_response(
+    status: &str,
+    content_type: &str,
+    body: String,
+) -> (String, JoinHandle<(String, Value)>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base_url = format!("http://{}/v1///", listener.local_addr().unwrap());
     let status = status.to_owned();
-    let body = body.to_string();
+    let content_type = content_type.to_owned();
     let server = tokio::spawn(async move {
         timeout(Duration::from_secs(5), async move {
             let (mut stream, _) = listener.accept().await.unwrap();
@@ -43,7 +61,7 @@ async fn mock_api(status: &str, body: Value) -> (String, JoinHandle<(String, Val
             }
             let request = serde_json::from_slice(&bytes[header_end..header_end + length]).unwrap();
             let response = format!(
-                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
             );
             stream.write_all(response.as_bytes()).await.unwrap();
@@ -208,4 +226,110 @@ async fn rejects_invalid_action_plans_and_preserves_the_parse_error() {
         assert!(error.downcast_ref::<serde_json::Error>().is_some());
         server.await.unwrap();
     }
+}
+
+fn chunk(content: Value) -> Value {
+    json!({
+        "id": "chatcmpl-test", "object": "chat.completion.chunk",
+        "created": 0, "model": "test-model",
+        "choices": [{ "index": 0, "delta": { "content": content }, "finish_reason": null }]
+    })
+}
+
+fn channel() -> (
+    tauri::ipc::Channel<ChatStreamEvent>,
+    std::sync::mpsc::Receiver<Value>,
+) {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let channel = tauri::ipc::Channel::new(move |body| {
+        let tauri::ipc::InvokeResponseBody::Json(body) = body else {
+            panic!("expected JSON channel messages");
+        };
+        sender.send(serde_json::from_str(&body).unwrap()).unwrap();
+        Ok(())
+    });
+    (channel, receiver)
+}
+
+#[tokio::test]
+async fn streaming_command_forwards_each_fragment_and_then_done() {
+    let (base_url, server) = mock_stream(vec![
+        chunk(Value::Null),
+        chunk(json!("你好")),
+        chunk(json!("，世界")),
+    ])
+    .await;
+    let (channel, events) = channel();
+    chat_stream(config(base_url), " 测试 ".into(), channel)
+        .await
+        .unwrap();
+    assert_eq!(
+        events.try_iter().collect::<Vec<_>>(),
+        vec![
+            json!({ "type": "delta", "content": "你好" }),
+            json!({ "type": "delta", "content": "，世界" }),
+            json!({ "type": "done" }),
+        ]
+    );
+    let (_, request) = server.await.unwrap();
+    assert_eq!(request["stream"], true);
+    assert_eq!(
+        request["messages"],
+        json!([{ "role": "user", "content": "测试" }])
+    );
+}
+
+#[tokio::test]
+async fn streaming_command_reports_safe_errors_after_partial_output() {
+    let (base_url, server) = mock_stream(vec![
+        chunk(json!("部分回复")),
+        json!({ "unexpected": "test-key-not-real" }),
+    ])
+    .await;
+    let (channel, events) = channel();
+    chat_stream(config(base_url), "测试".into(), channel)
+        .await
+        .unwrap();
+    let events = events.try_iter().collect::<Vec<_>>();
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0], json!({ "type": "delta", "content": "部分回复" }));
+    assert_eq!(events[1]["type"], "error");
+    assert!(events[1]["message"].as_str().unwrap().contains("响应格式"));
+    assert!(!events[1].to_string().contains("test-key-not-real"));
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn streaming_command_reports_authentication_failures_without_server_details() {
+    let (base_url, server) = mock_api(
+        "401 Unauthorized",
+        json!({
+            "error": { "message": "rejected test-key-not-real", "type": "authentication_error" }
+        }),
+    )
+    .await;
+    let (channel, events) = channel();
+    chat_stream(config(base_url), "测试".into(), channel)
+        .await
+        .unwrap();
+    let events = events.try_iter().collect::<Vec<_>>();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["type"], "error");
+    assert!(events[0]["message"].as_str().unwrap().contains("401"));
+    assert!(!events[0].to_string().contains("test-key-not-real"));
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn streaming_command_rejects_an_empty_reply() {
+    let (base_url, server) = mock_stream(vec![]).await;
+    let (channel, events) = channel();
+    chat_stream(config(base_url), "测试".into(), channel)
+        .await
+        .unwrap();
+    assert_eq!(
+        events.try_iter().collect::<Vec<_>>(),
+        vec![json!({ "type": "error", "message": "模型未返回文字内容。" }),]
+    );
+    server.await.unwrap();
 }

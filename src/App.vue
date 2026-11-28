@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { nextTick, ref } from "vue";
-import { invoke } from "@tauri-apps/api/core";
 import UApp from "@nuxt/ui/components/App.vue";
 import UAvatar from "@nuxt/ui/components/Avatar.vue";
 import UButton from "@nuxt/ui/components/Button.vue";
@@ -10,6 +9,7 @@ import type { DropdownMenuItem } from "@nuxt/ui";
 import { zh_cn } from "@nuxt/ui/locale";
 import ModelSelector from "./components/ModelSelector.vue";
 import SettingsPage from "./components/SettingsPage.vue";
+import { streamChat } from "./chat-stream";
 import { loadModelSettings, saveModelSettings, type ModelSettings } from "./model-settings";
 
 const messages = ref<{ role: "user" | "assistant"; content: string }[]>([]);
@@ -22,6 +22,7 @@ const settings = ref<ModelSettings>({ models: [], selectedModelId: "" });
 const storageError = ref("");
 const chatError = ref("");
 const isSending = ref(false);
+const isStreaming = ref(false);
 const userMenuItems: DropdownMenuItem[] = [
   { label: "用户设置", type: "label" },
   { label: "设置", icon: "i-lucide-settings", onSelect: openSettings },
@@ -66,23 +67,32 @@ async function sendMessage() {
     return;
   }
   isSending.value = true;
+  isStreaming.value = false;
   chatError.value = "";
   messages.value.push({ role: "user", content: text });
+  const replyIndex = messages.value.push({ role: "assistant", content: "" }) - 1;
+  const reply = messages.value[replyIndex]!;
   draft.value = "";
   await scrollMessages();
 
   try {
-    const content = await invoke<string>("chat_complete", {
-      config: { baseUrl: model.baseUrl, apiKey: model.apiKey, model: model.model },
-      message: text,
-    });
-    messages.value.push({ role: "assistant", content });
+    await streamChat(
+      { baseUrl: model.baseUrl, apiKey: model.apiKey, model: model.model },
+      text,
+      (content) => {
+        reply.content += content;
+        isStreaming.value = true;
+        void scrollMessages();
+      },
+    );
   } catch (error) {
+    if (!reply.content.trim()) messages.value.splice(replyIndex, 1);
     chatError.value = typeof error === "string"
       ? error
       : "模型调用失败，请在 Tauri 桌面应用中检查配置后重试。";
   } finally {
     isSending.value = false;
+    isStreaming.value = false;
     await scrollMessages();
     messageInput.value?.textareaRef?.focus();
   }
@@ -142,6 +152,7 @@ async function scrollMessages() {
               v-for="(message, index) in messages"
               :key="index"
               :data-role="message.role"
+              :aria-busy="isSending && message.role === 'assistant' && index === messages.length - 1"
               class="max-w-[85%]"
               :class="message.role === 'user' ? 'self-end' : 'self-start'"
             >
@@ -151,7 +162,7 @@ async function scrollMessages() {
               <p
                 class="text-sm leading-7 whitespace-pre-wrap wrap-anywhere"
                 :class="{ 'rounded-2xl bg-elevated px-4 py-2.5': message.role === 'user' }"
-              >{{ message.content }}</p>
+              >{{ message.content || (isSending && message.role === 'assistant' ? '正在思考…' : '') }}</p>
             </article>
           </section>
           <UChatPrompt
@@ -161,7 +172,7 @@ async function scrollMessages() {
             :autofocus="false"
             :autoresize="false"
             :rows="2"
-            :status="isSending ? 'submitted' : 'ready'"
+            :status="isSending ? (isStreaming ? 'streaming' : 'submitted') : 'ready'"
             aria-label="消息"
             placeholder="输入消息…"
             color="neutral"
