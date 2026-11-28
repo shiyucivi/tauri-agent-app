@@ -11,6 +11,13 @@ node_modules
 dist
 dist-ssr
 *.local
+package-lock.json
+pnpm-lock.yaml
+
+# Local environment configuration
+.env
+.env.*
+!.env.example
 
 # Browser verification artifacts
 .playwright-cli/

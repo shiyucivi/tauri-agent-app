@@ -25,8 +25,14 @@ tokio = { version = "1", features = ["rt-multi-thread", "time"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2"
+schemars = "1.2.3"
+anyhow = "1.0.105"
+serde_json = "1"
+futures = "0.3.34"
+tokio-stream = "0.1.19"
 
 [dev-dependencies]
+dotenvy = "0.15"
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "net", "io-util"] }
 

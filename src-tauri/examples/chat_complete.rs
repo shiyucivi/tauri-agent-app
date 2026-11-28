@@ -1,0 +1,13 @@
+mod common;
+
+use anyhow::Result;
+use tauri_agent_app_lib::llm::complete::chat_complete;
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let config = common::config_from_env()?;
+    let message = common::message_from_args("请用中文简单介绍一下 Rust 的所有权。");
+    let reply = chat_complete(config, message).await?;
+    println!("{reply}");
+    Ok(())
+}

@@ -1,7 +1,10 @@
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tauri_agent_app_lib::{api_config::ApiConfig, complete::chat_complete};
+use tauri_agent_app_lib::{
+    api_config::ApiConfig,
+    llm::{complete::chat_complete, structured::chat_complete_structured},
+};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
@@ -71,11 +74,27 @@ fn response(content: Value) -> Value {
     })
 }
 
+fn action_plan(goal: &str) -> Value {
+    json!({
+        "goal": goal,
+        "steps": [{
+            "index": 1,
+            "description": "完成目标",
+            "tool_hint": null
+        }],
+        "difficulty": "Easy",
+        "estimated_minutes": 5
+    })
+}
+
 #[tokio::test]
 async fn sdk_sends_one_non_streaming_user_message_and_returns_text() {
-    let (base_url, server) = mock_api("200 OK", response(json!("模型回复"))).await;
-    let reply = chat_complete(config(base_url), " 你好 ".into()).await.unwrap();
-    assert_eq!(reply, "模型回复");
+    let expected = " 模型回复\n保留原始格式。 ";
+    let (base_url, server) = mock_api("200 OK", response(json!(expected))).await;
+    let reply = chat_complete(config(base_url), " 你好 ".into())
+        .await
+        .unwrap();
+    assert_eq!(reply, expected);
     let (headers, request) = server.await.unwrap();
     assert!(headers.starts_with("POST /v1/chat/completions HTTP/1.1\r\n"));
     assert!(
@@ -85,6 +104,7 @@ async fn sdk_sends_one_non_streaming_user_message_and_returns_text() {
     );
     assert_eq!(request["model"], "test-model");
     assert_eq!(request["stream"], false);
+    assert!(request.get("response_format").is_none());
     assert_eq!(
         request["messages"],
         json!([{ "role": "user", "content": "你好" }])
@@ -109,7 +129,10 @@ async fn returns_api_status_without_exposing_server_body_or_key() {
         }),
     )
     .await;
-    let error = chat_complete(config(base_url), "你好".into()).await.unwrap_err();
+    let error = chat_complete(config(base_url), "你好".into())
+        .await
+        .unwrap_err()
+        .to_string();
     assert!(error.contains("401"));
     assert!(!error.contains("test-key-not-real"));
     assert!(!error.contains("rejected"));
@@ -119,7 +142,10 @@ async fn returns_api_status_without_exposing_server_body_or_key() {
 #[tokio::test]
 async fn rejects_malformed_api_responses() {
     let (base_url, server) = mock_api("200 OK", json!({"unexpected": "test-key-not-real"})).await;
-    let error = chat_complete(config(base_url), "你好".into()).await.unwrap_err();
+    let error = chat_complete(config(base_url), "你好".into())
+        .await
+        .unwrap_err()
+        .to_string();
     assert!(error.contains("响应格式"));
     assert!(!error.contains("test-key-not-real"));
     server.await.unwrap();
@@ -131,7 +157,10 @@ async fn rejects_responses_without_text() {
     empty_choices["choices"] = json!([]);
     for body in [empty_choices, response(Value::Null), response(json!("  "))] {
         let (base_url, server) = mock_api("200 OK", body).await;
-        let error = chat_complete(config(base_url), "你好".into()).await.unwrap_err();
+        let error = chat_complete(config(base_url), "你好".into())
+            .await
+            .unwrap_err()
+            .to_string();
         assert_eq!(error, "模型未返回文字内容。");
         server.await.unwrap();
     }
@@ -141,10 +170,42 @@ async fn rejects_responses_without_text() {
 async fn validates_message_and_config_before_sending() {
     let error = chat_complete(config("http://127.0.0.1:1/v1".into()), " \n ".into())
         .await
-        .unwrap_err();
+        .unwrap_err()
+        .to_string();
     assert_eq!(error, "消息不能为空。");
     let error = chat_complete(config("ftp://example.com/v1".into()), "你好".into())
         .await
-        .unwrap_err();
+        .unwrap_err()
+        .to_string();
     assert!(error.contains("API 地址"));
+}
+
+#[tokio::test]
+async fn structured_completion_still_returns_an_action_plan() {
+    let expected = action_plan("测试目标");
+    let (base_url, server) = mock_api("200 OK", response(json!(expected.to_string()))).await;
+    let plan = chat_complete_structured(config(base_url), "你好".into())
+        .await
+        .unwrap();
+    assert_eq!(serde_json::to_value(plan).unwrap(), expected);
+    let (_, request) = server.await.unwrap();
+    assert_eq!(request["response_format"]["type"], "json_schema");
+    assert_eq!(
+        request["response_format"]["json_schema"]["name"],
+        "action_plan"
+    );
+    assert_eq!(request["response_format"]["json_schema"]["strict"], true);
+}
+
+#[tokio::test]
+async fn rejects_invalid_action_plans_and_preserves_the_parse_error() {
+    for content in ["not-json", r#"{"goal":"缺少必填字段"}"#] {
+        let (base_url, server) = mock_api("200 OK", response(json!(content))).await;
+        let error = chat_complete_structured(config(base_url), "你好".into())
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), "无法解析模型返回的行动计划。");
+        assert!(error.downcast_ref::<serde_json::Error>().is_some());
+        server.await.unwrap();
+    }
 }

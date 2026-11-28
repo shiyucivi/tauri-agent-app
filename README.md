@@ -28,9 +28,41 @@ npm run tauri dev
 ## Rust 模型调用
 
 - `api_config::ApiConfig` 包含 `base_url`、`api_key`、`model`，接收前端的 `baseUrl`、`apiKey`、`model`；校验配置后生成 SDK 配置。
-- `complete::complete(config, message)` 是异步 Tauri 命令，使用 async-openai 的 Chat Completions 接口，只发送一条 user 消息，明确关闭流式返回，返回完整文字。
+- `llm::complete::chat_complete(config, message)` 返回 `anyhow::Result<String>`，使用 async-openai 的 Chat Completions 接口，只发送一条 user 消息，明确关闭流式返回，返回完整文字，由 `lib.rs` 中的同名 Tauri 命令调用。
+- `llm::structured::chat_complete_structured(config, message)` 使用 JSON Schema 约束模型输出，返回 `anyhow::Result<ActionPlan>`。
 - 异步任务运行在 Tauri 的 Tokio 运行时上；请求超时为 120 秒。
 - 日志使用 tracing 与 tracing-subscriber，默认只记录本应用的调用状态，可通过 RUST_LOG 调整级别。应用日志不记录 API Key、请求正文或回复正文。
+
+## Rust 示例
+
+`src-tauri/examples/` 中的示例直接调用 Rust 函数，无需启动 Tauri 窗口：
+
+- `chat_complete.rs`：调用 `chat_complete`，打印模型返回的原始文字。
+- `chat_complete_structured.rs`：调用 `chat_complete_structured`，将 `ActionPlan` 打印为格式化 JSON；模型需支持 JSON Schema 结构化输出。
+
+在 `src-tauri/.env` 中配置 API 信息。首次使用时可复制 `src-tauri/.env.example` 创建该文件；已有文件直接编辑：
+
+```dotenv
+OPENAI_BASE_URL=https://api.openai.com/v1
+OPENAI_MODEL=your-model-id
+OPENAI_API_KEY=your-api-key
+```
+
+在项目根目录运行：
+
+```powershell
+cargo run --manifest-path src-tauri/Cargo.toml --example chat_complete
+cargo run --manifest-path src-tauri/Cargo.toml --example chat_complete_structured
+```
+
+两个示例都从固定的 `src-tauri/.env` 路径读取配置，不依赖当前工作目录；同名进程环境变量优先于文件配置。`OPENAI_MODEL` 必填，`OPENAI_BASE_URL` 默认使用上述地址，无需密钥的本地服务可将 `OPENAI_API_KEY` 留空。`.env` 及其环境变体已被 Git 忽略，`.env.example` 可提交。示例会实际请求配置的模型 API。
+
+可在 `--` 后传入自定义消息；不传消息时使用各示例内的默认提示：
+
+```powershell
+cargo run --manifest-path src-tauri/Cargo.toml --example chat_complete -- "你好，请介绍一下自己。"
+cargo run --manifest-path src-tauri/Cargo.toml --example chat_complete_structured -- "为整理书房制定一个行动计划。"
+```
 
 ## 构建
 
@@ -50,7 +82,9 @@ npm run tauri build
 - `src/main.ts`：Vue 应用入口；全局样式为 `src/styles.css`。
 - `src-tauri/src/`：Rust 入口。
 - `src-tauri/src/api_config.rs`：API 配置结构体和配置校验。
-- `src-tauri/src/complete.rs`：SDK 单次对话调用和异步命令。
+- `src-tauri/src/llm.rs`：LLM 模块入口。
+- `src-tauri/src/llm/complete.rs`：SDK 单次对话调用和异步命令。
+- `src-tauri/src/llm/structured.rs`：结构化输出调用和行动计划解析。
 - `src-tauri/tauri.conf.json`：窗口、应用标识和打包配置。
 
 Windows 开发推荐 Node.js 22.19+（满足 UI 框架间接依赖的版本要求），并需要 Rust MSVC 工具链、Visual Studio C++ 构建工具和 WebView2，详见 [Tauri 环境要求](https://v2.tauri.app/start/prerequisites/)。
