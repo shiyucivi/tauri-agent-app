@@ -4,14 +4,17 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
+    "dev:server": "cargo run --manifest-path ../tauri-agent-server/Cargo.toml",
     "dev": "vite",
     "build": "vite build && vue-tsc --noEmit",
     "preview": "vite preview",
     "test": "node --experimental-strip-types --test tests/*.test.mjs",
+    "test:e2e": "playwright test",
     "tauri": "tauri"
   },
   "devDependencies": {
     "@iconify-json/lucide": "^1.2.160",
+    "@playwright/test": "^1.65.1",
     "@tauri-apps/cli": "^2",
     "@vitejs/plugin-vue": "^6.0.11",
     "typescript": "~6.0.3",

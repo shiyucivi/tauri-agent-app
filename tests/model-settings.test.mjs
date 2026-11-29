@@ -5,6 +5,7 @@ import {
   loadModelSettings,
   normalizeModelConfig,
   saveModelSettings,
+  setModelSettingsUser,
 } from "../src/model-settings.ts";
 
 let cached = null;
@@ -14,11 +15,30 @@ const model = (id = "first") => ({
 });
 
 beforeEach(() => {
+  setModelSettingsUser(null);
   cached = null;
   globalThis.localStorage = {
     getItem(key) { assert.equal(key, MODEL_STORAGE_KEY); return cached; },
     setItem(key, value) { assert.equal(key, MODEL_STORAGE_KEY); cached = value; },
   };
+});
+
+test("model API keys and selection are isolated between signed-in users", () => {
+  const values = new Map();
+  globalThis.localStorage = {
+    getItem(key) { return values.get(key) ?? null; },
+    setItem(key, value) { values.set(key, value); },
+  };
+  setModelSettingsUser("alice");
+  const aliceSettings = { models: [model("alice-model")], selectedModelId: "alice-model" };
+  saveModelSettings(aliceSettings);
+  setModelSettingsUser("bob");
+  assert.deepEqual(loadModelSettings(), { models: [], selectedModelId: "" });
+  saveModelSettings({ models: [model("bob-model")], selectedModelId: "bob-model" });
+  setModelSettingsUser("alice");
+  assert.deepEqual(loadModelSettings(), aliceSettings);
+  setModelSettingsUser(null);
+  assert.deepEqual(loadModelSettings(), { models: [], selectedModelId: "" });
 });
 
 test("an empty cache starts without models", () => {

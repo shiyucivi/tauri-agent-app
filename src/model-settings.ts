@@ -12,6 +12,15 @@ export interface ModelSettings {
 }
 
 export const MODEL_STORAGE_KEY = "tauri-agent-app:model-settings:v1";
+let activeUserId: string | null = null;
+
+export function setModelSettingsUser(userId: string | null) {
+  activeUserId = userId;
+}
+
+function storageKey() {
+  return activeUserId ? `${MODEL_STORAGE_KEY}:user:${activeUserId}` : MODEL_STORAGE_KEY;
+}
 
 export function normalizeModelConfig(value: unknown): ModelConfig {
   if (!value || typeof value !== "object") {
@@ -62,7 +71,7 @@ function normalizeSettings(value: unknown): ModelSettings {
 }
 
 export function loadModelSettings(): ModelSettings {
-  const saved = localStorage.getItem(MODEL_STORAGE_KEY);
+  const saved = localStorage.getItem(storageKey());
   return saved === null
     ? { models: [], selectedModelId: "" }
     : normalizeSettings(JSON.parse(saved));
@@ -70,6 +79,6 @@ export function loadModelSettings(): ModelSettings {
 
 export function saveModelSettings(settings: ModelSettings): ModelSettings {
   const normalized = normalizeSettings(settings);
-  localStorage.setItem(MODEL_STORAGE_KEY, JSON.stringify(normalized));
+  localStorage.setItem(storageKey(), JSON.stringify(normalized));
   return normalized;
 }

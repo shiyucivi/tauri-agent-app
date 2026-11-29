@@ -22,6 +22,8 @@ pnpm-lock.yaml
 # Browser verification artifacts
 .playwright-cli/
 /output/playwright/
+/test-results/
+/playwright-report/
 
 # Editor directories and files
 .vscode/*

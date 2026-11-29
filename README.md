@@ -12,6 +12,49 @@
 
 ## 开发
 
+### 用户登录与 Axum 服务
+
+前端首次打开显示邮箱密码登录页，登录成功后进入对话界面。侧边栏显示当前用户，菜单提供“退出登录”。刷新页面或重启应用后需要重新登录。
+
+`../tauri-agent-server/` 是独立 Git 仓库中的 Axum 服务。密码由 Supabase Auth 存储和验证，`public.users` 仅保存与 `auth.users.id` 关联的用户资料。后端使用 Publishable key 调用 Supabase Auth，并通过 `/auth/v1/user` 验证受保护请求中的 Bearer JWT；用户资料查询也携带该用户的令牌，由 RLS 限制为自己的资料。客户端不能创建资料、读取他人资料或修改邮箱、用户 ID。
+
+先将 `supabase/migrations/20261129055010_create_users.sql` 应用到对应 Supabase 项目（通过 MCP、Supabase CLI 或 SQL Editor）。迁移会创建用户表、RLS 策略和 Auth 用户同步触发器，并补齐已有 Auth 用户的资料。迁移只需执行一次。
+
+在 Supabase Dashboard 的 Authentication → Users → Add user → Create new user 创建邮箱密码用户，并为管理员创建的测试账号开启确认状态。不要把密码插入 `public.users`。也可以在 `../tauri-agent-server/.env` 单独设置服务端 `SUPABASE_SECRET_KEY`，再使用管理员脚本生成随机密码并创建一个已确认用户：
+
+```powershell
+node ../tauri-agent-server/scripts/create-user.mjs user@example.com
+```
+
+脚本只读取你提供的 Supabase 配置，不读取 Codex 登录凭据。随机密码保存在被 Git 忽略的 `../tauri-agent-server/test-user.local` 中；如果文件已存在，脚本会停止，避免覆盖密码。Secret key 仅供此脚本使用，不需要交给前端或常驻登录服务。
+
+启动后端与前端，分别在两个终端运行：
+
+```powershell
+npm run dev:server
+npm run tauri dev
+```
+
+仅在浏览器检查登录页时，可以用 `npm run dev` 代替第二条命令。后端默认监听 `127.0.0.1:3000`，自动读取现有 `src-tauri/.env` 中的 `SUPABASE_URL` 和 `SUPABASE_PUBLISHABLE_KEY`，`../tauri-agent-server/.env` 可覆盖文件配置，同名进程环境变量优先。可参考 `../tauri-agent-server/.env.example` 设置 `SERVER_BIND`、`ALLOWED_ORIGINS`。如需代理，可在启动服务的进程中配置 `HTTPS_PROXY`，并将本地地址加入 `NO_PROXY`。
+
+前端默认连接 `http://127.0.0.1:3000`，可通过项目根目录 `.env` 的 `VITE_API_URL` 指向部署后的服务。远端服务地址必须使用 HTTPS，生产服务应由 HTTPS 反向代理提供 TLS，并把前端实际来源加入后端跨域白名单。当前限流按直连服务器的 socket IP 计数，不信任客户端的转发头；多实例部署需在网关配置共享限流。
+
+接口：
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| POST | `/api/auth/login` | JSON `{ "email": "...", "password": "..." }`，返回用户及会话 |
+| POST | `/api/auth/refresh` | JSON `{ "refresh_token": "..." }`，轮换会话令牌 |
+| GET | `/api/auth/me` | Bearer JWT，返回当前用户资料 |
+| POST | `/api/auth/logout` | Bearer JWT，撤销当前会话的刷新令牌 |
+| GET | `/health` | 本地服务存活状态 |
+
+Access token 和 refresh token 只保留在前端内存，不写入 localStorage、sessionStorage 或日志。登录页提交后清空密码框；自动刷新采用单一并发请求，防止重复使用轮换令牌。退出后先清除本地状态，再请求远端撤销会话。Supabase 已签发的 JWT 在到期前可能仍然有效，不应把前端登录页作为后端鉴权的替代；新增受保护服务接口时同样需要服务器验证。登录和刷新接口每个来源 IP 每分钟最多 10 次请求，错误密码返回通用信息，认证响应设置 `Cache-Control: no-store`。
+
+模型配置仍保存在本机，缓存键按 Auth 用户 ID 隔离，不自动归属之前匿名保存的配置。切换账号会清空当前对话与草稿；本次不包含用户模型配置的云端同步。Tauri 模型接口使用用户本机配置的 API Key，云端用户数据访问则通过经过鉴权的 Axum 服务。
+
+运行鉴权测试：`cargo test --manifest-path ../tauri-agent-server/Cargo.toml` 和 `npm test`。后端测试使用本地模拟 Supabase，不会创建云端用户。`npm run test:e2e` 使用本机 Edge 验证桌面、窄屏登录及退出流程；其他系统可在 `playwright.config.ts` 中更改浏览器 channel。
+
 主 UI 框架为 Nuxt UI，使用其 ChatPrompt、DropdownMenu、Select、Avatar、Button、FormField 和 Input 组件。页面布局、间距、颜色和响应式样式使用 Tailwind 工具类；全局主题位于 `src/styles.css`，组件主题配置位于 `vite.config.ts`。Lucide 图标在构建时本地打包。
 
 ```sh
@@ -75,6 +118,20 @@ cargo run --manifest-path src-tauri/Cargo.toml --example chat_complete -- "你�
 cargo run --manifest-path src-tauri/Cargo.toml --example chat_complete_structured -- "为整理书房制定一个行动计划。"
 cargo run --manifest-path src-tauri/Cargo.toml --example chat_stream -- "你好，请介绍一下自己。"
 ```
+
+## GAIA Level 1 测试
+
+在 `src-tauri/.env` 中配置上述 `OPENAI_*` 变量，并填写已获 GAIA 数据集访问权限的 `HF_TOKEN`。模型需支持 JSON Schema 结构化输出。
+
+```powershell
+cargo bench --manifest-path src-tauri/Cargo.toml --bench gaia_level1
+# 先评估前 5 题
+cargo bench --manifest-path src-tauri/Cargo.toml --bench gaia_level1 -- --limit 5
+```
+
+测试读取 GAIA `2023_level1` 的 validation 数据，逐题调用评估函数。标准输出为 JSON Lines：每题包含模型、预测、参考答案、是否正确、不可解原因和调用错误；最后一行汇总正确、答错、不可解、错误数量及准确率（0–1，分母包含全部测试题）。进度输出到标准错误；单题失败会记录并继续。
+
+当前求解器只提供题目文本，不提供浏览、代码执行或附件读取工具；需要这些能力且无法可靠作答时，模型应标记为不可解。测试会实际请求模型 API。
 
 ## 构建
 
