@@ -4,15 +4,12 @@ use anyhow::{Context, Result, anyhow, ensure};
 use async_openai::{
     Client,
     error::OpenAIError,
-    types::chat::{
-        ChatCompletionRequestUserMessage, CreateChatCompletionRequestArgs, ResponseFormat,
-        ResponseFormatJsonSchema,
-    },
+    types::chat::{CreateChatCompletionRequestArgs, ResponseFormat, ResponseFormatJsonSchema},
 };
 
 use crate::{api_config::ApiConfig, models::action_plan::ActionPlan};
 
-pub async fn chat_complete_structured(config: ApiConfig, message: String) -> Result<ActionPlan> {
+pub async fn chat_complete_structured(config: ApiConfig, message: &str) -> Result<ActionPlan> {
     let text = message.trim();
     ensure!(!text.is_empty(), "消息不能为空。");
     let client = Client::with_config(config.to_openai_config().map_err(anyhow::Error::msg)?);
@@ -32,7 +29,7 @@ pub async fn chat_complete_structured(config: ApiConfig, message: String) -> Res
 
     let request = CreateChatCompletionRequestArgs::default()
         .model(config.model.trim())
-        .messages([ChatCompletionRequestUserMessage::from(text).into()])
+        .messages(config.chat_messages(text))
         .response_format(format_setting)
         .stream(false)
         .build()

@@ -17,6 +17,7 @@ pub fn config_from_env() -> Result<ApiConfig> {
         model: value("OPENAI_MODEL")
             .filter(|model| !model.trim().is_empty())
             .context("请在 src-tauri/.env 中设置 OPENAI_MODEL，指定模型 ID。")?,
+        system_prompt: String::new(),
     })
 }
 
@@ -28,3 +29,6 @@ pub fn message_from_args(default: &str) -> String {
         args.join(" ")
     }
 }
+mod logging;
+
+pub use logging::init_tracing;

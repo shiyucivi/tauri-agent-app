@@ -77,6 +77,7 @@ fn config(base_url: String) -> ApiConfig {
         base_url,
         api_key: "test-key-not-real".into(),
         model: " test-model ".into(),
+        system_prompt: String::new(),
     }
 }
 
@@ -109,9 +110,7 @@ fn action_plan(goal: &str) -> Value {
 async fn sdk_sends_one_non_streaming_user_message_and_returns_text() {
     let expected = " 模型回复\n保留原始格式。 ";
     let (base_url, server) = mock_api("200 OK", response(json!(expected))).await;
-    let reply = chat_complete(config(base_url), " 你好 ".into())
-        .await
-        .unwrap();
+    let reply = chat_complete(config(base_url), " 你好 ").await.unwrap();
     assert_eq!(reply, expected);
     let (headers, request) = server.await.unwrap();
     assert!(headers.starts_with("POST /v1/chat/completions HTTP/1.1\r\n"));
@@ -130,11 +129,32 @@ async fn sdk_sends_one_non_streaming_user_message_and_returns_text() {
 }
 
 #[tokio::test]
+async fn completion_sends_the_frontend_system_prompt_before_the_user_message() {
+    let (base_url, server) = mock_api("200 OK", response(json!("模型回复"))).await;
+    let api: ApiConfig = serde_json::from_value(json!({
+        "baseUrl": base_url,
+        "apiKey": "test-key-not-real",
+        "model": "test-model",
+        "systemPrompt": "  请使用中文回答。\n保持简洁。  "
+    }))
+    .unwrap();
+    assert_eq!(chat_complete(api, " 你好 ").await.unwrap(), "模型回复");
+    let (_, request) = server.await.unwrap();
+    assert_eq!(
+        request["messages"],
+        json!([
+            { "role": "system", "content": "请使用中文回答。\n保持简洁。" },
+            { "role": "user", "content": "你好" }
+        ])
+    );
+}
+
+#[tokio::test]
 async fn supports_keyless_local_services() {
     let (base_url, server) = mock_api("200 OK", response(json!("本地回复"))).await;
     let mut api = config(base_url);
     api.api_key.clear();
-    assert_eq!(chat_complete(api, "你好".into()).await.unwrap(), "本地回复");
+    assert_eq!(chat_complete(api, "你好").await.unwrap(), "本地回复");
     server.await.unwrap();
 }
 
@@ -147,7 +167,7 @@ async fn returns_api_status_without_exposing_server_body_or_key() {
         }),
     )
     .await;
-    let error = chat_complete(config(base_url), "你好".into())
+    let error = chat_complete(config(base_url), "你好")
         .await
         .unwrap_err()
         .to_string();
@@ -160,7 +180,7 @@ async fn returns_api_status_without_exposing_server_body_or_key() {
 #[tokio::test]
 async fn rejects_malformed_api_responses() {
     let (base_url, server) = mock_api("200 OK", json!({"unexpected": "test-key-not-real"})).await;
-    let error = chat_complete(config(base_url), "你好".into())
+    let error = chat_complete(config(base_url), "你好")
         .await
         .unwrap_err()
         .to_string();
@@ -175,7 +195,7 @@ async fn rejects_responses_without_text() {
     empty_choices["choices"] = json!([]);
     for body in [empty_choices, response(Value::Null), response(json!("  "))] {
         let (base_url, server) = mock_api("200 OK", body).await;
-        let error = chat_complete(config(base_url), "你好".into())
+        let error = chat_complete(config(base_url), "你好")
             .await
             .unwrap_err()
             .to_string();
@@ -186,12 +206,12 @@ async fn rejects_responses_without_text() {
 
 #[tokio::test]
 async fn validates_message_and_config_before_sending() {
-    let error = chat_complete(config("http://127.0.0.1:1/v1".into()), " \n ".into())
+    let error = chat_complete(config("http://127.0.0.1:1/v1".into()), " \n ")
         .await
         .unwrap_err()
         .to_string();
     assert_eq!(error, "消息不能为空。");
-    let error = chat_complete(config("ftp://example.com/v1".into()), "你好".into())
+    let error = chat_complete(config("ftp://example.com/v1".into()), "你好")
         .await
         .unwrap_err()
         .to_string();
@@ -202,9 +222,9 @@ async fn validates_message_and_config_before_sending() {
 async fn structured_completion_still_returns_an_action_plan() {
     let expected = action_plan("测试目标");
     let (base_url, server) = mock_api("200 OK", response(json!(expected.to_string()))).await;
-    let plan = chat_complete_structured(config(base_url), "你好".into())
-        .await
-        .unwrap();
+    let mut api = config(base_url);
+    api.system_prompt = "请生成清晰的行动计划。".into();
+    let plan = chat_complete_structured(api, "你好").await.unwrap();
     assert_eq!(serde_json::to_value(plan).unwrap(), expected);
     let (_, request) = server.await.unwrap();
     assert_eq!(request["response_format"]["type"], "json_schema");
@@ -213,13 +233,20 @@ async fn structured_completion_still_returns_an_action_plan() {
         "action_plan"
     );
     assert_eq!(request["response_format"]["json_schema"]["strict"], true);
+    assert_eq!(
+        request["messages"],
+        json!([
+            { "role": "system", "content": "请生成清晰的行动计划。" },
+            { "role": "user", "content": "你好" }
+        ])
+    );
 }
 
 #[tokio::test]
 async fn rejects_invalid_action_plans_and_preserves_the_parse_error() {
     for content in ["not-json", r#"{"goal":"缺少必填字段"}"#] {
         let (base_url, server) = mock_api("200 OK", response(json!(content))).await;
-        let error = chat_complete_structured(config(base_url), "你好".into())
+        let error = chat_complete_structured(config(base_url), "你好")
             .await
             .unwrap_err();
         assert_eq!(error.to_string(), "无法解析模型返回的行动计划。");
@@ -260,9 +287,9 @@ async fn streaming_command_forwards_each_fragment_and_then_done() {
     ])
     .await;
     let (channel, events) = channel();
-    chat_stream(config(base_url), " 测试 ".into(), channel)
-        .await
-        .unwrap();
+    let mut api = config(base_url);
+    api.system_prompt = "请用中文简洁回答。".into();
+    chat_stream(api, " 测试 ".into(), channel).await.unwrap();
     assert_eq!(
         events.try_iter().collect::<Vec<_>>(),
         vec![
@@ -275,7 +302,10 @@ async fn streaming_command_forwards_each_fragment_and_then_done() {
     assert_eq!(request["stream"], true);
     assert_eq!(
         request["messages"],
-        json!([{ "role": "user", "content": "测试" }])
+        json!([
+            { "role": "system", "content": "请用中文简洁回答。" },
+            { "role": "user", "content": "测试" }
+        ])
     );
 }
 

@@ -1,4 +1,8 @@
 use async_openai::config::OpenAIConfig;
+use async_openai::types::chat::{
+    ChatCompletionRequestMessage, ChatCompletionRequestSystemMessage,
+    ChatCompletionRequestUserMessage,
+};
 use serde::Deserialize;
 use url::Url;
 
@@ -9,9 +13,21 @@ pub struct ApiConfig {
     #[serde(default)]
     pub api_key: String,
     pub model: String,
+    #[serde(default)]
+    pub system_prompt: String,
 }
 
 impl ApiConfig {
+    pub(crate) fn chat_messages(&self, message: &str) -> Vec<ChatCompletionRequestMessage> {
+        let mut messages = Vec::with_capacity(2);
+        let system_prompt = self.system_prompt.trim();
+        if !system_prompt.is_empty() {
+            messages.push(ChatCompletionRequestSystemMessage::from(system_prompt).into());
+        }
+        messages.push(ChatCompletionRequestUserMessage::from(message).into());
+        messages
+    }
+
     pub fn to_openai_config(&self) -> Result<OpenAIConfig, String> {
         if self.model.trim().is_empty() {
             return Err("模型 ID 不能为空。".into());
@@ -53,6 +69,7 @@ mod tests {
             "name": "本地模型"
         }))
         .unwrap();
+        assert!(config.system_prompt.is_empty());
         let sdk = config.to_openai_config().unwrap();
         assert_eq!(sdk.api_base(), "http://localhost:11434/v1");
         assert_eq!(
@@ -60,6 +77,22 @@ mod tests {
             "http://localhost:11434/v1/chat/completions"
         );
         assert_eq!(sdk.headers()["authorization"], "Bearer ");
+    }
+
+    #[test]
+    fn omits_empty_or_whitespace_system_prompts() {
+        for system_prompt in ["", " \n\t "] {
+            let config = ApiConfig {
+                base_url: "http://localhost:11434/v1".into(),
+                api_key: String::new(),
+                model: "local-model".into(),
+                system_prompt: system_prompt.into(),
+            };
+            assert_eq!(
+                serde_json::to_value(config.chat_messages("你好")).unwrap(),
+                serde_json::json!([{ "role": "user", "content": "你好" }])
+            );
+        }
     }
 
     #[test]
@@ -76,6 +109,7 @@ mod tests {
                 base_url: base_url.into(),
                 api_key: "secret-key".into(),
                 model: "model".into(),
+                system_prompt: String::new(),
             };
             assert!(config.to_openai_config().is_err());
         }
@@ -88,6 +122,7 @@ mod tests {
                 base_url: "https://example.com/v1".into(),
                 api_key: api_key.into(),
                 model: model.into(),
+                system_prompt: String::new(),
             };
             let error = config.to_openai_config().unwrap_err();
             assert!(!error.contains(api_key));

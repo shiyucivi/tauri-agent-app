@@ -18,7 +18,7 @@ pub enum ChatStreamEvent {
 
 #[tauri::command]
 pub async fn chat_complete(config: ApiConfig, message: String) -> Result<String, InvokeError> {
-    llm::complete::chat_complete(config, message)
+    llm::complete::chat_complete(config, &message)
         .await
         .map_err(|error| InvokeError::from(error.to_string()))
 }
@@ -39,7 +39,7 @@ async fn send_chat_stream(
     request_timeout: Duration,
 ) -> Result<(), InvokeError> {
     let result = tokio::time::timeout(request_timeout, async {
-        let stream = llm::stream::chat_stream(config, message).await?;
+        let stream = llm::stream::chat_stream(config, &message).await?;
         futures::pin_mut!(stream);
         let mut has_text = false;
         while let Some(chunk) = stream.next().await {

@@ -1,15 +1,15 @@
 use anyhow::{Context, Result,  ensure};
 use async_openai::{
     Client,
-    types::chat::{ChatCompletionRequestUserMessage, CreateChatCompletionRequestArgs},
+    types::chat::CreateChatCompletionRequestArgs,
 };
 use futures::{Stream, StreamExt};
-
+use backon::{ExponentialBuilder, Retryable};
 use crate::api_config::ApiConfig;
 
 pub async fn chat_stream(
     config: ApiConfig,
-    message: String,
+    message: &str,
 ) -> Result<impl Stream<Item = Result<String>>> {
     let text = message.trim();
     ensure!(!text.is_empty(), "消息不能为空。");
@@ -17,7 +17,7 @@ pub async fn chat_stream(
 
     let request = CreateChatCompletionRequestArgs::default()
         .model(config.model.trim())
-        .messages([ChatCompletionRequestUserMessage::from(text).into()])
+        .messages(config.chat_messages(text))
         .stream(true)
         .build()
         .context("无法构造模型请求。")?;
@@ -41,4 +41,29 @@ pub async fn chat_stream(
     })
     // tracing::info!("Completion finished");
     // Ok(content)
+}
+
+pub async fn chat_stream_with_retry(
+    config: ApiConfig,
+    message: &str,
+) -> Result<String> {
+    let op = || async {
+        let config = config.clone();
+        let s = chat_stream(config, message).await?;
+        futures::pin_mut!(s);
+        let mut output = String::new();
+        while let Some(result) = s.next().await {
+            match result {
+                Ok(txt) => {
+                    output.push_str(&txt);
+                }
+                Err(err) => {
+                    tracing::error!("\nError while streaming: {}", err);
+                    return Err(err);
+                }
+            }
+        }
+        Ok(output)
+    };
+    op.retry(ExponentialBuilder::default().with_max_times(3)).await
 }

@@ -28,6 +28,8 @@ npm run tauri dev
 ## Rust 模型调用
 
 - `api_config::ApiConfig` 包含 `base_url`、`api_key`、`model`，接收前端的 `baseUrl`、`apiKey`、`model`；校验配置后生成 SDK 配置。
+- 前端内置系统提示词统一定义在 `src/system-prompt.ts`，发送请求时自动附加，不在界面展示或提供编辑入口。Rust 通过 `ApiConfig.system_prompt` 接收提示词，普通、结构化及流式调用均在 user 消息前发送非空的 system 消息；省略或留空时兼容原有行为。
+- `llm` 调用函数的 `message` 参数统一接受 `&str`：字符串字面量直接传入，已有 `String` 使用 `&message` 借用即可，无需为调用克隆消息。
 - 前端可调用的 Tauri 命令统一定义在 `commands.rs`，由 `lib.rs` 集中注册。
 - `llm::complete::chat_complete(config, message)` 返回 `anyhow::Result<String>`，使用 async-openai 的 Chat Completions 接口，只发送一条 user 消息，明确关闭流式返回，返回完整文字，由 `commands::chat_complete` 调用。
 - `llm::structured::chat_complete_structured(config, message)` 使用 JSON Schema 约束模型输出，返回 `anyhow::Result<ActionPlan>`。
@@ -41,7 +43,12 @@ npm run tauri dev
 
 - `chat_complete.rs`：调用 `chat_complete`，打印模型返回的原始文字。
 - `chat_complete_structured.rs`：调用 `chat_complete_structured`，将 `ActionPlan` 打印为格式化 JSON；模型需支持 JSON Schema 结构化输出。
-- `chat_stream.rs`：调用 `chat_stream`，逐片打印文字并立即刷新终端输出。
+- `chat_stream.rs`：调用 `chat_stream`，分片通过 `chat_stream` target 的 tracing 事件连续输出，不添加日志前缀或额外换行，结束时统一补一个换行。
+- `chat_concurrency.rs`：并发调用 `chat_stream_with_retry`，通过 tracing 输出各任务的结果和错误。
+
+所有示例使用 `common::init_tracing()` 初始化日志，默认级别为 `INFO`，可通过 `RUST_LOG` 调整；普通回复、结构化 JSON 和流式分片统一使用 tracing 输出。
+
+共享格式化器对 `chat_stream` target 仅输出消息内容，其他 target 保留普通日志格式；每次写入后立即刷新输出缓冲，确保分片及时显示。
 
 在 `src-tauri/.env` 中配置 API 信息。首次使用时可复制 `src-tauri/.env.example` 创建该文件；已有文件直接编辑：
 

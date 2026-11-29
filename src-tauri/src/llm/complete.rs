@@ -1,22 +1,18 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, ensure};
-use async_openai::{
-    Client,
-    error::OpenAIError,
-    types::chat::{ChatCompletionRequestUserMessage, CreateChatCompletionRequestArgs},
-};
+use async_openai::{Client, error::OpenAIError, types::chat::CreateChatCompletionRequestArgs};
 
 use crate::api_config::ApiConfig;
 
-pub async fn chat_complete(config: ApiConfig, message: String) -> Result<String> {
+pub async fn chat_complete(config: ApiConfig, message: &str) -> Result<String> {
     let text = message.trim();
     ensure!(!text.is_empty(), "消息不能为空。");
     let client = Client::with_config(config.to_openai_config().map_err(anyhow::Error::msg)?);
 
     let request = CreateChatCompletionRequestArgs::default()
         .model(config.model.trim())
-        .messages([ChatCompletionRequestUserMessage::from(text).into()])
+        .messages(config.chat_messages(text))
         .stream(false)
         .build()
         .context("无法构造模型请求。")?;

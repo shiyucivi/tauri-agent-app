@@ -3,6 +3,7 @@ import { webcrypto } from "node:crypto";
 import { afterEach, beforeEach, test } from "node:test";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { streamChat } from "../src/chat-stream.ts";
+import { SYSTEM_PROMPT } from "../src/system-prompt.ts";
 
 const config = { baseUrl: "https://api.example.com/v1", model: "test-model", apiKey: "test-key" };
 
@@ -21,7 +22,7 @@ test("delivers fragments in channel order and finishes after all fragments", asy
   let channel;
   mockIPC((command, args) => {
     assert.equal(command, "chat_stream");
-    assert.deepEqual(args.config, config);
+    assert.deepEqual(args.config, { ...config, systemPrompt: SYSTEM_PROMPT });
     assert.equal(args.message, "你好");
     channel = args.onEvent;
   });
