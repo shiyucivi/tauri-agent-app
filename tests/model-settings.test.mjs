@@ -6,7 +6,7 @@ import {
   normalizeModelConfig,
   saveModelSettings,
   setModelSettingsUser,
-} from "../src/model-settings.ts";
+} from "../src/utils/model-settings.ts";
 
 let cached = null;
 const model = (id = "first") => ({

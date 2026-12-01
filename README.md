@@ -71,7 +71,7 @@ npm run tauri dev
 ## Rust 模型调用
 
 - `api_config::ApiConfig` 包含 `base_url`、`api_key`、`model`，接收前端的 `baseUrl`、`apiKey`、`model`；校验配置后生成 SDK 配置。
-- 前端内置系统提示词统一定义在 `src/system-prompt.ts`，发送请求时自动附加，不在界面展示或提供编辑入口。Rust 通过 `ApiConfig.system_prompt` 接收提示词，普通、结构化及流式调用均在 user 消息前发送非空的 system 消息；省略或留空时兼容原有行为。
+- 前端内置系统提示词统一定义在 `src/constants/system-prompt.ts`，发送请求时自动附加，不在界面展示或提供编辑入口。Rust 通过 `ApiConfig.system_prompt` 接收提示词，普通、结构化及流式调用均在 user 消息前发送非空的 system 消息；省略或留空时兼容原有行为。
 - `llm` 调用函数的 `message` 参数统一接受 `&str`：字符串字面量直接传入，已有 `String` 使用 `&message` 借用即可，无需为调用克隆消息。
 - 前端可调用的 Tauri 命令统一定义在 `commands.rs`，由 `lib.rs` 集中注册。
 - `llm::complete::chat_complete(config, message)` 返回 `anyhow::Result<String>`，使用 async-openai 的 Chat Completions 接口，只发送一条 user 消息，明确关闭流式返回，返回完整文字，由 `commands::chat_complete` 调用。
@@ -144,10 +144,13 @@ npm run tauri build
 
 ## 目录
 
-- `src/App.vue`：对话界面及消息交互。
-- `src/components/`：模型选择和模型配置组件。
-- `src/components/SettingsPage.vue`：设置页面及左侧功能菜单。
-- `src/model-settings.ts`：模型配置校验和本地缓存读写。
+- `src/App.vue`：应用外壳、登录状态和页面入口。
+- `src/api/`：统一管理接口请求；`auth.ts` 封装登录服务 HTTP 请求，`chat-stream.ts` 封装 Tauri 流式模型调用。页面通过这里的模块调用接口。
+- `src/pages/`：页面级组件；`Home.vue` 管理对话及设置页切换，`Login.vue` 为登录页，`Settings.vue` 为设置页。
+- `src/components/chat/`：对话类组件，目前包含模型选择器 `ModelSelector.vue`。
+- `src/components/settings/`：设置类组件，目前包含模型配置表单 `ModelSettingsForm.vue`。
+- `src/utils/model-settings.ts`：模型配置校验和本地缓存读写。
+- `src/constants/system-prompt.ts`：内置系统提示词。
 - `src/main.ts`：Vue 应用入口；全局样式为 `src/styles.css`。
 - `src-tauri/src/`：Rust 入口。
 - `src-tauri/src/api_config.rs`：API 配置结构体和配置校验。

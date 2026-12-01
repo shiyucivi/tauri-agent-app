@@ -9,7 +9,7 @@ import {
   saveModelSettings,
   type ModelConfig,
   type ModelSettings,
-} from "../model-settings";
+} from "../../utils/model-settings";
 
 const props = defineProps<{ settings: ModelSettings }>();
 const emit = defineEmits<{ "update:settings": [settings: ModelSettings] }>();

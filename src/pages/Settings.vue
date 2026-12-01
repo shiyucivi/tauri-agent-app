@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import UButton from "@nuxt/ui/components/Button.vue";
-import ModelSettingsForm from "./ModelSettings.vue";
-import type { ModelSettings } from "../model-settings";
+import ModelSettingsForm from "../components/settings/ModelSettingsForm.vue";
+import type { ModelSettings } from "../utils/model-settings";
 
 defineProps<{ settings: ModelSettings }>();
 const emit = defineEmits<{

@@ -2,7 +2,7 @@ import { test, expect } from "@playwright/test";
 
 const user = { id: "browser-test-user", email: "browser@example.test", display_name: "测试用户", created_at: "2026-11-29T00:00:00Z" };
 
-test("login errors, successful authentication and logout work without persisting credentials", async ({ page }) => {
+test("login, settings navigation and logout preserve only device settings", async ({ page }) => {
   const errors: string[] = [];
   page.on("pageerror", error => errors.push(error.message));
   await page.route("http://127.0.0.1:3000/api/auth/**", async route => {
@@ -40,10 +40,27 @@ test("login errors, successful authentication and logout work without persisting
   expect(stored).not.toContain("browser-access-token");
   expect(stored).not.toContain("browser-refresh-token");
   expect(stored).not.toContain("correct-password");
+  await page.getByRole("textbox", { name: "消息", exact: true }).fill("保留这条草稿");
+  await page.getByRole("button", { name: "用户设置" }).click();
+  await page.getByRole("menuitem", { name: "设置", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "模型配置", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "新增模型", exact: true }).click();
+  await page.getByRole("textbox", { name: "配置名称" }).fill("测试模型");
+  await page.getByRole("textbox", { name: "模型 ID" }).fill("test-model");
+  await page.getByRole("button", { name: "保存配置" }).click();
+  await expect(page.getByRole("heading", { name: "测试模型" })).toBeVisible();
+  await page.getByRole("button", { name: "返回对话" }).click();
+  await expect(page.getByRole("textbox", { name: "消息", exact: true })).toHaveValue("保留这条草稿");
+  await expect(page.getByRole("combobox", { name: "选择模型" })).toContainText("测试模型");
   await page.getByRole("button", { name: "用户设置" }).click();
   await page.getByRole("menuitem", { name: "退出登录" }).click();
   await expect(page.getByRole("heading", { name: "欢迎回来" })).toBeVisible();
   await expect(page.getByRole("log")).toHaveCount(0);
+  await page.getByRole("textbox", { name: "邮箱" }).fill(user.email);
+  await page.locator("#login-password").fill("correct-password");
+  await page.getByRole("button", { name: "登录", exact: true }).click();
+  await expect(page.getByRole("textbox", { name: "消息", exact: true })).toHaveValue("");
+  await expect(page.getByRole("combobox", { name: "选择模型" })).toContainText("测试模型");
   expect(errors).toEqual([]);
 });
 

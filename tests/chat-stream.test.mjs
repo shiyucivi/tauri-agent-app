@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { webcrypto } from "node:crypto";
 import { afterEach, beforeEach, test } from "node:test";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
-import { streamChat } from "../src/chat-stream.ts";
-import { SYSTEM_PROMPT } from "../src/system-prompt.ts";
+import { streamChat } from "../src/api/chat-stream.ts";
+import { SYSTEM_PROMPT } from "../src/constants/system-prompt.ts";
 
 const config = { baseUrl: "https://api.example.com/v1", model: "test-model", apiKey: "test-key" };
 

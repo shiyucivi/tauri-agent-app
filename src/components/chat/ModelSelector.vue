@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
 import USelect from "@nuxt/ui/components/Select.vue";
-import type { ModelConfig } from "../model-settings";
+import type { ModelConfig } from "../../utils/model-settings";
 
 const props = defineProps<{ models: ModelConfig[]; selectedModelId: string }>();
 const emit = defineEmits<{ select: [id: string] }>();

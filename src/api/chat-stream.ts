@@ -1,6 +1,6 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
-import type { ModelConfig } from "./model-settings";
-import { SYSTEM_PROMPT } from "./system-prompt.ts";
+import type { ModelConfig } from "../utils/model-settings";
+import { SYSTEM_PROMPT } from "../constants/system-prompt.ts";
 
 type ChatStreamEvent =
   | { type: "delta"; content: string }

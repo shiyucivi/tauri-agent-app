@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { AuthClient } from "../src/auth.ts";
+import { AuthClient } from "../src/api/auth.ts";
 
 const user = { id: "user-one", email: "user@example.test", display_name: "Test", created_at: "2026-11-29T00:00:00Z" };
 const session = (token = "access-one") => ({ access_token: token, refresh_token: "refresh-one", token_type: "bearer", expires_in: 3600, user });
