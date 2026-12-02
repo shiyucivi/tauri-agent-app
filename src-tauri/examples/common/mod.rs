@@ -6,9 +6,9 @@ use tauri_agent_app_lib::api_config::ApiConfig;
 pub fn config_from_env() -> Result<ApiConfig> {
     let env_path = Path::new(env!("CARGO_MANIFEST_DIR")).join(".env");
     let values: HashMap<String, String> = dotenvy::from_path_iter(&env_path)
-        .context("无法读取 src-tauri/.env，请参考 .env.example 创建配置文件。")?
+        .context("Cannot read src-tauri/.env. Create it using .env.example.")?
         .collect::<std::result::Result<_, _>>()
-        .map_err(|_| anyhow!("无法解析 src-tauri/.env，请检查配置文件格式。"))?;
+        .map_err(|_| anyhow!("Cannot parse src-tauri/.env. Check the file format."))?;
     let value = |key: &str| env::var(key).ok().or_else(|| values.get(key).cloned());
 
     Ok(ApiConfig {
@@ -16,7 +16,7 @@ pub fn config_from_env() -> Result<ApiConfig> {
         api_key: value("OPENAI_API_KEY").unwrap_or_default(),
         model: value("OPENAI_MODEL")
             .filter(|model| !model.trim().is_empty())
-            .context("请在 src-tauri/.env 中设置 OPENAI_MODEL，指定模型 ID。")?,
+            .context("Set OPENAI_MODEL in src-tauri/.env to the model ID.")?,
         system_prompt: String::new(),
     })
 }

@@ -7,7 +7,7 @@ use tauri_agent_app_lib::llm::complete::chat_complete;
 async fn main() -> Result<()> {
     common::init_tracing()?;
     let config = common::config_from_env()?;
-    let message = common::message_from_args("请用中文简单介绍一下 Rust 的所有权。");
+    let message = common::message_from_args("Briefly explain ownership in Rust");
     let reply = chat_complete(config, &message).await?;
     tracing::info!("{reply}");
     Ok(())

@@ -11,7 +11,7 @@ use crate::{api_config::ApiConfig, models::action_plan::ActionPlan};
 
 pub async fn chat_complete_structured(config: ApiConfig, message: &str) -> Result<ActionPlan> {
     let text = message.trim();
-    ensure!(!text.is_empty(), "消息不能为空。");
+    ensure!(!text.is_empty(), "Message must not be empty.");
     let client = Client::with_config(config.to_openai_config().map_err(anyhow::Error::msg)?);
 
     let schema = schemars::schema_for!(ActionPlan);
@@ -33,7 +33,7 @@ pub async fn chat_complete_structured(config: ApiConfig, message: &str) -> Resul
         .response_format(format_setting)
         .stream(false)
         .build()
-        .context("无法构造模型请求。")?;
+        .context("Failed to build the model request.")?;
 
     tracing::info!("Starting single-turn completion");
     let chat = client.chat();
@@ -43,19 +43,23 @@ pub async fn chat_complete_structured(config: ApiConfig, message: &str) -> Resul
         Ok(Err(error)) => {
             let message = match &error {
                 OpenAIError::ApiError(error) => format!(
-                    "模型 API 返回错误（HTTP {}），请检查模型配置、额度或服务状态。",
+                    "Model API error (HTTP {}). Check model settings, quota, or service status.",
                     error.status_code.as_u16()
                 ),
-                OpenAIError::JSONDeserialize(..) => "模型 API 响应格式不符合 OpenAI 标准。".into(),
-                OpenAIError::Reqwest(_) => "无法连接模型 API，请检查地址和网络。".into(),
-                _ => "模型调用失败，请检查配置后重试。".into(),
+                OpenAIError::JSONDeserialize(..) => {
+                    "Model API response format is not OpenAI-compatible.".into()
+                }
+                OpenAIError::Reqwest(_) => {
+                    "Cannot connect to the model API. Check the URL and network.".into()
+                }
+                _ => "Model request failed. Check the configuration and retry.".into(),
             };
             tracing::warn!("{message}");
             return Err(anyhow!(error).context(message));
         }
         Err(error) => {
             tracing::warn!("Single-turn completion timed out");
-            return Err(anyhow!(error).context("模型请求超时，请稍后重试。"));
+            return Err(anyhow!(error).context("Model request timed out. Please retry later."));
         }
     };
     let content = response
@@ -66,9 +70,10 @@ pub async fn chat_complete_structured(config: ApiConfig, message: &str) -> Resul
         .filter(|content| !content.trim().is_empty())
         .with_context(|| {
             tracing::warn!("Model returned no text");
-            "模型未返回文字内容。"
+            "The model returned no text."
         })?;
-    let plan = serde_json::from_str(&content).context("无法解析模型返回的行动计划。")?;
+    let plan = serde_json::from_str(&content)
+        .context("Failed to parse the action plan returned by the model.")?;
     tracing::info!("Single-turn completion finished");
     Ok(plan)
 }

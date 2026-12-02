@@ -3,6 +3,7 @@ pub mod commands;
 pub mod llm;
 pub mod models;
 pub mod gaia;
+pub mod tools;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {

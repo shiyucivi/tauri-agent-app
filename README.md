@@ -129,7 +129,7 @@ cargo bench --manifest-path src-tauri/Cargo.toml --bench gaia_level1
 cargo bench --manifest-path src-tauri/Cargo.toml --bench gaia_level1 -- --limit 5
 ```
 
-测试读取 GAIA `2023_level1` 的 validation 数据，逐题调用评估函数。标准输出为 JSON Lines：每题包含模型、预测、参考答案、是否正确、不可解原因和调用错误；最后一行汇总正确、答错、不可解、错误数量及准确率（0–1，分母包含全部测试题）。进度输出到标准错误；单题失败会记录并继续。
+测试读取 GAIA `2023_level1` 的 validation 数据，逐题调用评估函数。开头显示模型和题数，每题只输出一行题号、判定和答案；答错时额外显示参考答案，不可解或调用失败时显示原因。最后汇总正确、答错、不可解、调用失败数量及百分比准确率（分母包含全部测试题）。单题失败会记录并继续。
 
 当前求解器只提供题目文本，不提供浏览、代码执行或附件读取工具；需要这些能力且无法可靠作答时，模型应标记为不可解。测试会实际请求模型 API。
 

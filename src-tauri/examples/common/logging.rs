@@ -15,7 +15,8 @@ pub fn init_tracing() -> Result<()> {
         .event_format(StreamFormatter::default())
         .with_writer(|| FlushOnWrite(io::stdout()))
         .finish();
-    tracing::subscriber::set_global_default(subscriber).context("无法初始化示例日志。")?;
+    tracing::subscriber::set_global_default(subscriber)
+        .context("Failed to initialize example logging.")?;
     Ok(())
 }
 
@@ -114,12 +115,12 @@ mod tests {
     fn other_targets_keep_normal_log_formatting() {
         let captured = Arc::new(Mutex::new(Captured::default()));
         capture_logs(&captured, || {
-            tracing::info!(target: "other_log", "普通日志");
+            tracing::info!(target: "other_log", "Regular log");
         });
         let output = String::from_utf8(captured.lock().unwrap().bytes.clone()).unwrap();
         assert!(output.contains("INFO"));
         assert!(output.contains("other_log"));
-        assert!(output.contains("普通日志"));
+        assert!(output.contains("Regular log"));
         assert!(output.ends_with('\n'));
     }
 }

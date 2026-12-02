@@ -30,9 +30,9 @@ impl ApiConfig {
 
     pub fn to_openai_config(&self) -> Result<OpenAIConfig, String> {
         if self.model.trim().is_empty() {
-            return Err("模型 ID 不能为空。".into());
+            return Err("Model ID must not be empty.".into());
         }
-        let url = Url::parse(self.base_url.trim()).map_err(|_| "API 地址无效。")?;
+        let url = Url::parse(self.base_url.trim()).map_err(|_| "Invalid API URL.")?;
         if !matches!(url.scheme(), "http" | "https")
             || url.host_str().is_none()
             || !url.username().is_empty()
@@ -40,11 +40,11 @@ impl ApiConfig {
             || url.query().is_some()
             || url.fragment().is_some()
         {
-            return Err("API 地址须为不含账号、密码、查询参数或片段的 HTTP/HTTPS 根地址。".into());
+            return Err("API URL must be an HTTP/HTTPS base URL without credentials, query parameters, or fragments.".into());
         }
         let api_key = self.api_key.trim();
         if !api_key.bytes().all(|byte| (0x20..=0x7e).contains(&byte)) {
-            return Err("API Key 包含无效字符。".into());
+            return Err("API key contains invalid characters.".into());
         }
         Ok(OpenAIConfig::new()
             .with_api_base(url.as_str().trim_end_matches('/'))

@@ -50,13 +50,13 @@ async fn send_chat_stream(
             has_text |= !content.trim().is_empty();
             on_event
                 .send(ChatStreamEvent::Delta { content })
-                .context("无法向界面发送模型回复。")?;
+                .context("Failed to send the model response to the UI.")?;
         }
-        ensure!(has_text, "模型未返回文字内容。");
+        ensure!(has_text, "The model returned no text.");
         Ok::<_, anyhow::Error>(())
     })
     .await
-    .context("模型请求超时，请稍后重试。")
+    .context("Model request timed out. Please retry later.")
     .and_then(|result| result);
 
     let event = match result {
@@ -69,19 +69,25 @@ async fn send_chat_stream(
     };
     on_event
         .send(event)
-        .map_err(|_| InvokeError::from("无法向界面发送模型回复。"))
+        .map_err(|_| InvokeError::from("Failed to send the model response to the UI."))
 }
 
 fn public_error(error: &anyhow::Error) -> String {
     match error.downcast_ref::<OpenAIError>() {
         Some(OpenAIError::ApiError(error)) => format!(
-            "模型 API 返回错误（HTTP {}），请检查模型配置、额度或服务状态。",
+            "Model API error (HTTP {}). Check model settings, quota, or service status.",
             error.status_code.as_u16()
         ),
-        Some(OpenAIError::JSONDeserialize(..)) => "模型 API 响应格式不符合 OpenAI 标准。".into(),
-        Some(OpenAIError::Reqwest(_)) => "无法连接模型 API，请检查地址和网络。".into(),
-        Some(OpenAIError::StreamError(_)) => "模型响应流中断，请检查网络后重试。".into(),
-        Some(_) => "模型调用失败，请检查配置后重试。".into(),
+        Some(OpenAIError::JSONDeserialize(..)) => {
+            "Model API response format is not OpenAI-compatible.".into()
+        }
+        Some(OpenAIError::Reqwest(_)) => {
+            "Cannot connect to the model API. Check the URL and network.".into()
+        }
+        Some(OpenAIError::StreamError(_)) => {
+            "Model response stream interrupted. Check the network and retry.".into()
+        }
+        Some(_) => "Model request failed. Check the configuration and retry.".into(),
         None => error.to_string(),
     }
 }

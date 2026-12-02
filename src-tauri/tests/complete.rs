@@ -322,7 +322,7 @@ async fn rejects_malformed_api_responses() {
         .await
         .unwrap_err()
         .to_string();
-    assert!(error.contains("响应格式"));
+    assert!(error.contains("response format"));
     assert!(!error.contains("test-key-not-real"));
     server.await.unwrap();
 }
@@ -337,7 +337,7 @@ async fn rejects_responses_without_text() {
             .await
             .unwrap_err()
             .to_string();
-        assert_eq!(error, "模型未返回文字内容。");
+        assert_eq!(error, "The model returned no text.");
         server.await.unwrap();
     }
 }
@@ -348,12 +348,12 @@ async fn validates_message_and_config_before_sending() {
         .await
         .unwrap_err()
         .to_string();
-    assert_eq!(error, "消息不能为空。");
+    assert_eq!(error, "Message must not be empty.");
     let error = chat_complete(config("ftp://example.com/v1".into()), "你好")
         .await
         .unwrap_err()
         .to_string();
-    assert!(error.contains("API 地址"));
+    assert!(error.contains("API URL"));
 }
 
 #[tokio::test]
@@ -387,7 +387,10 @@ async fn rejects_invalid_action_plans_and_preserves_the_parse_error() {
         let error = chat_complete_structured(config(base_url), "你好")
             .await
             .unwrap_err();
-        assert_eq!(error.to_string(), "无法解析模型返回的行动计划。");
+        assert_eq!(
+            error.to_string(),
+            "Failed to parse the action plan returned by the model."
+        );
         assert!(error.downcast_ref::<serde_json::Error>().is_some());
         server.await.unwrap();
     }
@@ -462,7 +465,12 @@ async fn streaming_command_reports_safe_errors_after_partial_output() {
     assert_eq!(events.len(), 2);
     assert_eq!(events[0], json!({ "type": "delta", "content": "部分回复" }));
     assert_eq!(events[1]["type"], "error");
-    assert!(events[1]["message"].as_str().unwrap().contains("响应格式"));
+    assert!(
+        events[1]["message"]
+            .as_str()
+            .unwrap()
+            .contains("response format")
+    );
     assert!(!events[1].to_string().contains("test-key-not-real"));
     server.await.unwrap();
 }
@@ -497,7 +505,7 @@ async fn streaming_command_rejects_an_empty_reply() {
         .unwrap();
     assert_eq!(
         events.try_iter().collect::<Vec<_>>(),
-        vec![json!({ "type": "error", "message": "模型未返回文字内容。" }),]
+        vec![json!({ "type": "error", "message": "The model returned no text." }),]
     );
     server.await.unwrap();
 }

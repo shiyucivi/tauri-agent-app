@@ -8,9 +8,9 @@ async fn main() -> anyhow::Result<()> {
     common::init_tracing()?;
     let config = common::config_from_env()?;
     let messages = vec![
-        "3句话解释一下Rust所有权机制",
-        "什么是RAG，RAG对AI应用有什么好处",
-        "什么是线程死锁",
+        "Explain Rust ownership in three sentences",
+        "Explain RAG and its benefits for AI applications",
+        "Explain thread deadlocks",
     ];
     let mut set = JoinSet::new();
     for message in messages {
@@ -26,8 +26,8 @@ async fn main() -> anyhow::Result<()> {
     while let Some(res) = set.join_next().await {
         match res {
             Ok(Ok((message, result))) => tracing::info!("{message}\n{result}"),
-            Ok(Err(err)) => tracing::error!("模型调用失败: {err}"),
-            Err(err) => tracing::error!("任务执行失败: {err}"),
+            Ok(Err(err)) => tracing::error!("Model request failed: {err}"),
+            Err(err) => tracing::error!("Task failed: {err}"),
         }
     }
     Ok(())
