@@ -19,7 +19,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2", features = [] }
-async-openai = { version = "0.43", default-features = false, features = ["chat-completion", "native-tls"] }
+async-openai = { version = "0.43", default-features = false, features = ["responses", "byot", "native-tls"] }
 async-stream = "0.3"
 serde = { version = "1", features = ["derive"] }
 tokio = { version = "1", features = ["rt-multi-thread", "time"] }

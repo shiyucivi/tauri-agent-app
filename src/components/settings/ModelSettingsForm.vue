@@ -147,7 +147,7 @@ async function remove(model: ModelConfigSummary) {
           <UFormField label="模型 ID" name="model" required>
             <UInput v-model="draft.model" required placeholder="填写服务商提供的模型 ID" autocomplete="off" spellcheck="false" class="w-full" />
           </UFormField>
-          <UFormField label="API 地址" name="baseUrl" description="OpenAI 兼容接口的根地址，例如 https://api.openai.com/v1。" required>
+          <UFormField label="API 地址" name="baseUrl" description="支持 Responses API 的接口根地址，例如 https://api.openai.com/v1。" required>
             <UInput v-model="draft.baseUrl" required type="url" placeholder="https://api.openai.com/v1" autocomplete="off" spellcheck="false" class="w-full" />
           </UFormField>
           <UFormField label="API Key" name="apiKey" :description="editingId ? '留空保留现有密钥；填写新值则替换。' : undefined">

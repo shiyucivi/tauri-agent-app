@@ -1,10 +1,5 @@
-use std::time::Duration;
-
-use anyhow::{Context, Result, bail, ensure};
-use async_openai::types::chat::{
-    ChatCompletionRequestSystemMessageArgs, ChatCompletionRequestUserMessageArgs,
-    CreateChatCompletionRequestArgs, FinishReason, ResponseFormat, ResponseFormatJsonSchema,
-};
+use anyhow::{Context, Result, ensure};
+use async_openai::types::responses::{OutputItem, OutputMessageContent, ResponseFormatJsonSchema};
 
 use crate::{api_config::ApiConfig, gaia::models::GaiaOutput};
 
@@ -39,63 +34,50 @@ pub(crate) async fn solve_problem(
     ensure!(!prompt.trim().is_empty(), "GAIA question is empty");
     let schema = schemars::schema_for!(GaiaOutput);
     let schema_json = serde_json::to_value(&schema)?;
-    let format_setting = ResponseFormat::JsonSchema {
-        json_schema: ResponseFormatJsonSchema {
-            description: Some("GAIA problem solving output".into()),
-            name: "gaia_output".into(),
-            schema: schema_json,
-            strict: Some(true),
-        },
+    let format_setting = ResponseFormatJsonSchema {
+        description: Some("GAIA problem solving output".into()),
+        name: "gaia_output".into(),
+        schema: schema_json,
+        strict: Some(true),
     };
     let client =
         async_openai::Client::with_config(config.to_openai_config().map_err(anyhow::Error::msg)?);
-    let request = CreateChatCompletionRequestArgs::default()
-        .model(config.model.trim())
-        .messages([
-            ChatCompletionRequestSystemMessageArgs::default()
-                .content(system_prompt)
-                .build()?
-                .into(),
-            ChatCompletionRequestUserMessageArgs::default()
-                .content(prompt)
-                .build()?
-                .into(),
-        ])
-        .response_format(format_setting)
+    let request = config
+        .response_request(prompt)
+        .instructions(system_prompt)
+        .text(format_setting)
         .stream(false)
         .build()?;
-    let chat = client.chat();
-    let response = tokio::time::timeout(Duration::from_secs(120), chat.create(request))
+    let response = crate::llm::complete::create_response(&client, request)
         .await
-        .context("GAIA model request timed out after 120 seconds")??;
-    let choice = response
-        .choices
-        .into_iter()
-        .next()
-        .ok_or_else(|| anyhow::anyhow!("No choice in response"))?;
-    if choice.finish_reason == Some(FinishReason::ContentFilter) {
+        .context("GAIA model request failed")?;
+    if response
+        .incomplete_details
+        .as_ref()
+        .is_some_and(|details| details.reason == "content_filter")
+    {
         return Ok(GaiaOutput {
             is_solvable: false,
             unsolvable_reason: "model refuse to answer".into(),
             final_answer: String::new(),
         });
     }
-    if let Some(reason) = choice.message.refusal {
+    if let Some(reason) = response.output.iter().find_map(|item| match item {
+        OutputItem::Message(message) => message.content.iter().find_map(|content| match content {
+            OutputMessageContent::Refusal(refusal) => Some(refusal.refusal.clone()),
+            _ => None,
+        }),
+        _ => None,
+    }) {
         return Ok(GaiaOutput {
             is_solvable: false,
             unsolvable_reason: reason,
             final_answer: String::new(),
         });
     }
-    if choice.finish_reason != Some(FinishReason::Stop) {
-        bail!(
-            "GAIA model response did not finish normally: {:?}",
-            choice.finish_reason
-        );
-    }
-    let content = choice
-        .message
-        .content
+    crate::llm::complete::ensure_completed(&response)?;
+    let content = response
+        .output_text()
         .ok_or_else(|| anyhow::anyhow!("No content in response"))?;
     let output: GaiaOutput = serde_json::from_str(&content).context("Invalid GAIA JSON output")?;
     if output.is_solvable {

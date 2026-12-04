@@ -1,4 +1,5 @@
 pub mod complete;
-pub mod structured;
-pub mod stream;
+mod response;
 pub mod semaphore;
+pub mod stream;
+pub mod structured;

@@ -4,7 +4,7 @@
 
 选择已配置的模型后，输入消息并点击“发送”或按 Enter。前端通过 Tauri 的 chat_stream 命令调用 Rust 流式接口，通过 Channel 接收文字分片并实时追加到同一条 AI 回复中。等待首个分片时显示“正在思考…”，流结束后恢复发送状态；中途失败会保留已有回复并显示错误。Shift + Enter 换行，空白消息不会发送。消息仅保留在当前页面中，每次请求只包含本条用户消息。
 
-主页面左侧栏上方预留历史对话区域，暂不实现历史记录；底部为用户栏。点击用户栏，在悬浮菜单中选择“设置”即可进入设置页面。设置页左侧目前仅有“模型配置”菜单，右侧支持添加、修改或删除模型配置，填写配置名称、模型 ID、OpenAI 兼容 API 根地址和 API Key。无需密钥的本地服务可留空 API Key。
+主页面左侧栏上方预留历史对话区域，暂不实现历史记录；底部为用户栏。点击用户栏，在悬浮菜单中选择“设置”即可进入设置页面。设置页左侧目前仅有“模型配置”菜单，右侧支持添加、修改或删除模型配置，填写配置名称、模型 ID、支持 OpenAI Responses API 的接口根地址和 API Key。无需密钥的本地服务可留空 API Key。
 
 输入区左下角可选择模型。设置页通过“返回对话”回到主页面，当前消息与输入草稿会保留。
 
@@ -86,12 +86,15 @@ npm run tauri dev
 ## Rust 模型调用
 
 - `api_config::ApiConfig` 包含 `base_url`、`api_key`、`model`，接收前端的 `baseUrl`、`apiKey`、`model`；校验配置后生成 SDK 配置。
-- 前端内置系统提示词统一定义在 `src/constants/system-prompt.ts`，发送请求时自动附加，不在界面展示或提供编辑入口。Rust 通过 `ApiConfig.system_prompt` 接收提示词，普通、结构化及流式调用均在 user 消息前发送非空的 system 消息；省略或留空时兼容原有行为。
+- 前端内置系统提示词统一定义在 `src/constants/system-prompt.ts`，发送请求时自动附加，不在界面展示或提供编辑入口。Rust 通过 `ApiConfig.system_prompt` 接收提示词，普通、工具、结构化及流式调用均通过 Responses API 的 `instructions` 发送非空提示词；省略或留空时不传此字段。
 - `llm` 调用函数的 `message` 参数统一接受 `&str`：字符串字面量直接传入，已有 `String` 使用 `&message` 借用即可，无需为调用克隆消息。
 - 前端可调用的 Tauri 命令统一定义在 `commands.rs`，由 `lib.rs` 集中注册。
-- `llm::complete::chat_complete(config, message)` 返回 `anyhow::Result<String>`，使用 async-openai 的 Chat Completions 接口，只发送一条 user 消息，明确关闭流式返回，返回完整文字，由 `commands::chat_complete` 调用。
-- `llm::structured::chat_complete_structured(config, message)` 使用 JSON Schema 约束模型输出，返回 `anyhow::Result<ActionPlan>`。
-- `commands::chat_stream` 调用 `llm::stream::chat_stream`，通过 Tauri Channel 发送 `delta`、`done` 或 `error` 消息；120 秒超时覆盖请求建立和完整响应流。
+- 所有模型请求使用 async-openai 的 Responses API，请求地址为 `{base_url}/responses`，显式设置 `store: false`。API 根地址不应包含 `/responses`；模型服务必须支持此接口。
+- 使用 SDK 的 `byot` 接收 JSON，在按 SDK 类型解析前忽略千问返回的空 `tool_usage: {}`，兼容 async-openai 0.43 对该字段的必填子字段要求。普通响应和流式事件中的响应均作相同处理，其余字段继续严格解析。
+- `llm::complete::chat_complete(config, message)` 返回 `anyhow::Result<String>`，通过 `input` 发送当前用户文字，关闭流式返回并汇总 `output` 中的文本，由 `commands::chat_complete` 调用。失败或未完成的响应返回错误。
+- `llm::complete::chat_complete_with_tools(config, message, tools)` 使用 Responses 格式的函数工具；执行计算器后，将模型输出和对应 `call_id` 的 `function_call_output` 一同回传，支持同一轮的多个函数调用，不依赖服务端存储会话。
+- `llm::structured::chat_complete_structured(config, message)` 使用 `text.format` 中的 JSON Schema 约束模型输出，返回 `anyhow::Result<ActionPlan>`；GAIA 求解也使用同一接口。
+- `commands::chat_stream` 调用 `llm::stream::chat_stream`，将 `response.output_text.delta` 转为 Tauri Channel 的 `delta`，收到 `response.completed` 后发送 `done`。失败、截断、拒答及缺少完成事件的响应发送 `error`；120 秒超时覆盖请求建立和完整响应流。
 - 异步任务运行在 Tauri 的 Tokio 运行时上；请求超时为 120 秒。
 - 日志使用 tracing 与 tracing-subscriber，默认只记录本应用的调用状态，可通过 RUST_LOG 调整级别。应用日志不记录 API Key、请求正文或回复正文。
 
@@ -115,6 +118,8 @@ OPENAI_BASE_URL=https://api.openai.com/v1
 OPENAI_MODEL=your-model-id
 OPENAI_API_KEY=your-api-key
 ```
+
+千问 AI 平台可将根地址设置为 `https://maas.qianwenaiapi.com/compatible-mode/v1`，模型 ID 填写账号已开通且支持 Responses API 的模型，例如 `qwen3.8-max`。已有模型配置也应检查根地址和模型兼容性。结构化输出还要求模型支持 JSON Schema，具体范围见[千问 Responses API 文档](https://platform.qianwenai.com/docs/api-reference/chat/openai-responses)和[结构化输出文档](https://platform.qianwenai.com/docs/developer-guides/text-generation/structured-output)。
 
 在项目根目录运行：
 

@@ -1,9 +1,9 @@
-use async_openai::types::chat::{ChatCompletionTool, ChatCompletionTools, FunctionObjectArgs};
+use async_openai::types::responses::{FunctionToolArgs, Tool};
 use serde_json::json;
 
-pub fn calculator_tool_definition() -> ChatCompletionTools {
-    ChatCompletionTools::Function(ChatCompletionTool {
-        function: FunctionObjectArgs::default()
+pub fn calculator_tool_definition() -> Tool {
+    Tool::Function(
+        FunctionToolArgs::default()
             .name("calculator")
             .description("Perform basic arithemtic operations")
             .parameters(json!({
@@ -28,5 +28,5 @@ pub fn calculator_tool_definition() -> ChatCompletionTools {
             }))
             .build()
             .expect("fail to build calculator tool definition"),
-    })
+    )
 }

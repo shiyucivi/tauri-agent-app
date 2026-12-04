@@ -1,8 +1,5 @@
 use async_openai::config::OpenAIConfig;
-use async_openai::types::chat::{
-    ChatCompletionRequestMessage, ChatCompletionRequestSystemMessage,
-    ChatCompletionRequestUserMessage,
-};
+use async_openai::types::responses::CreateResponseArgs;
 use serde::Deserialize;
 use url::Url;
 
@@ -18,14 +15,14 @@ pub struct ApiConfig {
 }
 
 impl ApiConfig {
-    pub(crate) fn chat_messages(&self, message: &str) -> Vec<ChatCompletionRequestMessage> {
-        let mut messages = Vec::with_capacity(2);
+    pub(crate) fn response_request(&self, message: &str) -> CreateResponseArgs {
+        let mut request = CreateResponseArgs::default();
+        request.model(self.model.trim()).input(message).store(false);
         let system_prompt = self.system_prompt.trim();
         if !system_prompt.is_empty() {
-            messages.push(ChatCompletionRequestSystemMessage::from(system_prompt).into());
+            request.instructions(system_prompt);
         }
-        messages.push(ChatCompletionRequestUserMessage::from(message).into());
-        messages
+        request
     }
 
     pub fn to_openai_config(&self) -> Result<OpenAIConfig, String> {
@@ -72,10 +69,7 @@ mod tests {
         assert!(config.system_prompt.is_empty());
         let sdk = config.to_openai_config().unwrap();
         assert_eq!(sdk.api_base(), "http://localhost:11434/v1");
-        assert_eq!(
-            sdk.url("/chat/completions"),
-            "http://localhost:11434/v1/chat/completions"
-        );
+        assert_eq!(sdk.url("/responses"), "http://localhost:11434/v1/responses");
         assert_eq!(sdk.headers()["authorization"], "Bearer ");
     }
 
@@ -88,10 +82,10 @@ mod tests {
                 model: "local-model".into(),
                 system_prompt: system_prompt.into(),
             };
-            assert_eq!(
-                serde_json::to_value(config.chat_messages("你好")).unwrap(),
-                serde_json::json!([{ "role": "user", "content": "你好" }])
-            );
+            let request = config.response_request("你好").build().unwrap();
+            assert!(request.instructions.is_none());
+            assert_eq!(serde_json::to_value(request.input).unwrap(), "你好");
+            assert_eq!(request.store, Some(false));
         }
     }
 
