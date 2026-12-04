@@ -10,7 +10,7 @@ export default defineConfig(() => ({
   plugins: [
     vue(),
     ui({
-      router: false,
+      router: true,
       colorMode: false,
       autoImport: false,
       components: false,

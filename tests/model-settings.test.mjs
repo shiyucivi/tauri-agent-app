@@ -1,101 +1,59 @@
 import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
-import {
-  MODEL_STORAGE_KEY,
-  loadModelSettings,
-  normalizeModelConfig,
-  saveModelSettings,
-  setModelSettingsUser,
-} from "../src/utils/model-settings.ts";
+import { MODEL_SELECTION_STORAGE_KEY, loadSelectedModelId, normalizeModelConfigInput, saveSelectedModelId } from "../src/utils/model-settings.ts";
 
-let cached = null;
-const model = (id = "first") => ({
-  id, name: "测试模型", model: "example-model",
-  baseUrl: "https://api.example.com/v1", apiKey: "test-key-not-real",
-});
-
+const input = () => ({ name: "测试模型", model: "example-model", baseUrl: "https://api.example.com/v1", apiKey: "test-key" });
+let values;
 beforeEach(() => {
-  setModelSettingsUser(null);
-  cached = null;
-  globalThis.localStorage = {
-    getItem(key) { assert.equal(key, MODEL_STORAGE_KEY); return cached; },
-    setItem(key, value) { assert.equal(key, MODEL_STORAGE_KEY); cached = value; },
-  };
-});
-
-test("model API keys and selection are isolated between signed-in users", () => {
-  const values = new Map();
+  values = new Map();
   globalThis.localStorage = {
     getItem(key) { return values.get(key) ?? null; },
     setItem(key, value) { values.set(key, value); },
   };
-  setModelSettingsUser("alice");
-  const aliceSettings = { models: [model("alice-model")], selectedModelId: "alice-model" };
-  saveModelSettings(aliceSettings);
-  setModelSettingsUser("bob");
-  assert.deepEqual(loadModelSettings(), { models: [], selectedModelId: "" });
-  saveModelSettings({ models: [model("bob-model")], selectedModelId: "bob-model" });
-  setModelSettingsUser("alice");
-  assert.deepEqual(loadModelSettings(), aliceSettings);
-  setModelSettingsUser(null);
-  assert.deepEqual(loadModelSettings(), { models: [], selectedModelId: "" });
 });
 
-test("an empty cache starts without models", () => {
-  assert.deepEqual(loadModelSettings(), { models: [], selectedModelId: "" });
+test("only the selected ID is persisted and it is scoped to the explicit user", () => {
+  saveSelectedModelId("alice", "alice-model");
+  saveSelectedModelId("bob", "bob-model");
+  assert.equal(loadSelectedModelId("alice"), "alice-model");
+  assert.equal(loadSelectedModelId("bob"), "bob-model");
+  assert.equal(loadSelectedModelId("new-user"), "");
+  assert.deepEqual([...values], [
+    [`${MODEL_SELECTION_STORAGE_KEY}:user:alice`, "alice-model"],
+    [`${MODEL_SELECTION_STORAGE_KEY}:user:bob`, "bob-model"],
+  ]);
 });
 
-test("normalizes fields and permits local servers without an API key", () => {
-  assert.deepEqual(normalizeModelConfig({
-    ...model(), name: " 本地模型 ", model: " local-model ",
-    baseUrl: " http://localhost:11434/v1/// ", apiKey: "",
-  }), {
-    ...model(), name: "本地模型", model: "local-model",
-    baseUrl: "http://localhost:11434/v1", apiKey: "",
+test("legacy local configuration is neither loaded nor overwritten", () => {
+  const key = "tauri-agent-app:model-settings:v1:user:alice";
+  const legacy = JSON.stringify({ models: [{ ...input(), id: "old" }], selectedModelId: "old" });
+  values.set(key, legacy);
+  assert.equal(loadSelectedModelId("alice"), "");
+  saveSelectedModelId("alice", "cloud-model");
+  assert.equal(values.get(key), legacy);
+});
+
+test("normalizes input and allows local services without an API key", () => {
+  assert.deepEqual(normalizeModelConfigInput({ ...input(), name: " 本地模型 ", model: " local-model ", baseUrl: " http://localhost:11434/v1/// ", apiKey: "" }), {
+    name: "本地模型", model: "local-model", baseUrl: "http://localhost:11434/v1", apiKey: "",
   });
 });
 
-test("rejects invalid URLs and incomplete model configurations", () => {
-  for (const baseUrl of ["bad-url", "javascript:alert(1)", "ftp://example.com", "https://user:pass@example.com", "https://example.com/v1?key=1", "https://example.com/#fragment"]) {
-    assert.throws(() => normalizeModelConfig({ ...model(), baseUrl }));
+test("rejects invalid fields, unsafe URLs and server field limits", () => {
+  for (const baseUrl of ["bad-url", "javascript:alert(1)", "ftp://example.com", "https://user:pass@example.com", "https://example.com?key=1", "https://example.com/#fragment", `https://example.com/${"a".repeat(2048)}`]) {
+    assert.throws(() => normalizeModelConfigInput({ ...input(), baseUrl }));
   }
-  for (const value of [null, {}, { ...model(), name: " " }, { ...model(), model: "" }, { ...model(), apiKey: 123 }]) {
-    assert.throws(() => normalizeModelConfig(value));
+  for (const value of [null, {}, { ...input(), name: " " }, { ...input(), name: "字".repeat(101) }, { ...input(), name: "bad\0name" },
+    { ...input(), model: "m".repeat(256) }, { ...input(), apiKey: 123 }, { ...input(), apiKey: "密钥" },
+    { ...input(), apiKey: "key\ninjected" }, { ...input(), apiKey: "k".repeat(4097) }]) {
+    assert.throws(() => normalizeModelConfigInput(value));
   }
+  assert.equal(normalizeModelConfigInput({ ...input(), name: "😀".repeat(100) }).name.length, 200);
 });
 
-test("restores all model fields and the selected model", () => {
-  const settings = { models: [model(), model("second")], selectedModelId: "second" };
-  saveModelSettings(settings);
-  assert.deepEqual(loadModelSettings(), settings);
-});
-
-test("falls back to an existing model when the selected one is deleted", () => {
-  const saved = saveModelSettings({ models: [model("second")], selectedModelId: "first" });
-  assert.equal(saved.selectedModelId, "second");
-  assert.equal(loadModelSettings().selectedModelId, "second");
-  assert.deepEqual(saveModelSettings({ models: [], selectedModelId: "second" }), { models: [], selectedModelId: "" });
-});
-
-test("malformed cache is reported without silently overwriting it", () => {
-  for (const value of ["{invalid", "null", JSON.stringify({ models: [{}], selectedModelId: "" }), JSON.stringify({ models: [], selectedModelId: 123 })]) {
-    cached = value;
-    assert.throws(loadModelSettings);
-    assert.equal(cached, value);
-  }
-});
-
-test("rejects duplicate model identifiers before writing", () => {
-  assert.throws(() => saveModelSettings({ models: [model(), model()], selectedModelId: "first" }));
-  assert.equal(cached, null);
-});
-
-test("storage failures preserve the previous cache and are reported to callers", () => {
-  const settings = { models: [model()], selectedModelId: "first" };
-  saveModelSettings(settings);
-  const previous = cached;
+test("storage failures are reported without changing existing selection", () => {
+  saveSelectedModelId("alice", "first");
   localStorage.setItem = () => { throw new Error("QuotaExceededError"); };
-  assert.throws(() => saveModelSettings({ models: [], selectedModelId: "" }));
-  assert.equal(cached, previous);
-  assert.deepEqual(loadModelSettings(), settings);
+  assert.throws(() => saveSelectedModelId("alice", "second"));
+  assert.equal(loadSelectedModelId("alice"), "first");
 });

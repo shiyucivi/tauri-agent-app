@@ -6,7 +6,7 @@ export default defineConfig({
   reporter: "list",
   use: {
     baseURL: "http://127.0.0.1:1420",
-    channel: "msedge",
+    channel: process.env.PLAYWRIGHT_BROWSER === "chromium" ? undefined : (process.env.PLAYWRIGHT_BROWSER || "msedge"),
     headless: true,
     screenshot: "only-on-failure",
   },

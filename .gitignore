@@ -25,6 +25,9 @@ pnpm-lock.yaml
 /test-results/
 /playwright-report/
 
+# Supabase CLI cache
+/supabase/.temp/
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json

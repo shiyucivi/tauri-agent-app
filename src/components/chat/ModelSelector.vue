@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
 import USelect from "@nuxt/ui/components/Select.vue";
-import type { ModelConfig } from "../../utils/model-settings";
+import type { ModelConfigSummary } from "../../utils/model-settings";
 
-const props = defineProps<{ models: ModelConfig[]; selectedModelId: string }>();
+const props = defineProps<{ models: ModelConfigSummary[]; selectedModelId: string }>();
 const emit = defineEmits<{ select: [id: string] }>();
 const items = computed(() => props.models.map(({ id, name }) => ({ value: id, label: name })));
 const selectedId = ref(props.selectedModelId || undefined);
@@ -15,7 +15,7 @@ async function onSelect(id: string | undefined) {
   selectedId.value = id;
   emit("select", id);
   await nextTick();
-  // Restore the persisted value if saving the selection failed.
+  // Follow the selection accepted by the parent.
   selectedId.value = props.selectedModelId || undefined;
 }
 </script>

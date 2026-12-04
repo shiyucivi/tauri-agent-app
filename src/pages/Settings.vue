@@ -1,19 +1,19 @@
 <script setup lang="ts">
+import { ref } from "vue";
+import { onBeforeRouteLeave } from "vue-router";
 import UButton from "@nuxt/ui/components/Button.vue";
 import ModelSettingsForm from "../components/settings/ModelSettingsForm.vue";
-import type { ModelSettings } from "../utils/model-settings";
+import { useWorkspace } from "../state/workspace";
 
-defineProps<{ settings: ModelSettings }>();
-const emit = defineEmits<{
-  "update:settings": [settings: ModelSettings];
-  back: [];
-}>();
+const { settings, client, modelsLoading, modelsError, applySettings, loadModels } = useWorkspace();
+const busy = ref(false);
+onBeforeRouteLeave(to => to.name === "login" || !busy.value);
 </script>
 
 <template>
-  <div class="grid h-full grid-cols-[8rem_minmax(0,1fr)] sm:grid-cols-[14rem_minmax(0,1fr)]">
+  <div class="grid h-dvh grid-cols-[8rem_minmax(0,1fr)] bg-default text-default sm:grid-cols-[14rem_minmax(0,1fr)]">
     <aside class="min-w-0 border-e border-default bg-muted/40 px-2 py-5 sm:px-3" aria-label="设置侧边栏">
-      <UButton color="neutral" variant="ghost" icon="i-lucide-arrow-left" class="px-2" @click="emit('back')">
+      <UButton color="neutral" variant="ghost" icon="i-lucide-arrow-left" class="px-2" :disabled="busy" :to="{ name: 'chat' }">
         返回对话
       </UButton>
       <h1 class="mx-3 mt-6 mb-4 text-xl font-semibold">设置</h1>
@@ -23,6 +23,7 @@ const emit = defineEmits<{
           variant="soft"
           icon="i-lucide-bot"
           aria-current="page"
+          :to="{ name: 'settings' }"
           class="w-full justify-start rounded-xl py-3"
         >
           模型配置
@@ -36,7 +37,12 @@ const emit = defineEmits<{
         </header>
         <ModelSettingsForm
           :settings="settings"
-          @update:settings="emit('update:settings', $event)"
+          :client="client"
+          :loading="modelsLoading"
+          :load-error="modelsError"
+          @update:settings="applySettings"
+          @reload="loadModels"
+          @busy="busy = $event"
         />
       </div>
     </main>

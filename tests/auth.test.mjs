@@ -82,7 +82,7 @@ test("protected requests refresh once after expiry and retry with the new token"
   const tokens = [];
   const client = new AuthClient("http://localhost:3000", () => {}, async (url, init) => {
     if (url.endsWith("/me")) {
-      tokens.push(init.headers.Authorization);
+      tokens.push(new Headers(init.headers).get("Authorization"));
       return tokens.length === 1 ? json({}, 401) : json(user);
     }
     return json(session(url.endsWith("/refresh") ? "access-two" : "access-one"));
@@ -98,4 +98,119 @@ test("remote HTTP endpoints and credential-bearing URLs are rejected", () => {
   for (const url of ["http://remote.example.test", "https://name:secret@example.test", "https://example.test/path", "https://example.test?key=value"]) {
     assert.throws(() => new AuthClient(url, () => {}));
   }
+});
+
+test("late concurrent 401 responses reuse the already refreshed token", async () => {
+  let refreshCalls = 0;
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const tokens = [];
+  const client = new AuthClient("http://localhost:3000", () => {}, async (url, init) => {
+    if (url.endsWith("/login")) return json(session());
+    if (url.endsWith("/refresh")) { ++refreshCalls; return json(session("access-two")); }
+    const token = new Headers(init.headers).get("Authorization");
+    tokens.push(token);
+    if (token === "Bearer access-one") {
+      if (url.endsWith("/second")) await gate;
+      return json({}, 401);
+    }
+    return json({ ok: true });
+  });
+  try {
+    await client.login(user.email, "password");
+    const first = client.authenticatedRequest("/api/first");
+    const second = client.authenticatedRequest("/api/second");
+    await first;
+    release();
+    await second;
+    assert.equal(refreshCalls, 1);
+    assert.deepEqual(tokens, ["Bearer access-one", "Bearer access-one", "Bearer access-two", "Bearer access-two"]);
+  } finally { release(); client.dispose(); }
+});
+
+test("a protected response completed after logout is discarded", async () => {
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  let changed;
+  const client = new AuthClient("http://localhost:3000", value => { changed = value; }, async url => {
+    if (url.endsWith("/login")) return json(session());
+    if (url.endsWith("/logout")) return new Response(null, { status: 204 });
+    await gate;
+    return json({ apiKey: "never-return-this-stale-key" });
+  });
+  try {
+    await client.login(user.email, "password");
+    const pending = client.authenticatedRequest("/api/model-configs/one");
+    const rejected = assert.rejects(pending, /会话已变更/);
+    await client.logout();
+    release();
+    await rejected;
+    assert.equal(changed, null);
+  } finally { release(); client.dispose(); }
+});
+
+test("a new login does not reuse a previous session's pending refresh", async () => {
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  let refreshes = 0;
+  let currentToken;
+  const client = new AuthClient("http://localhost:3000", () => {}, async (url, init) => {
+    if (url.endsWith("/login")) return json(session());
+    if (url.endsWith("/me")) { currentToken = new Headers(init.headers).get("Authorization"); return json(user); }
+    if (++refreshes === 1) { await gate; return json(session("old-session-token")); }
+    return json(session("new-session-token"));
+  });
+  try {
+    await client.login(user.email, "password");
+    const previous = client.refresh();
+    await client.login(user.email, "password");
+    const current = client.refresh();
+    assert.notEqual(previous, current);
+    await current;
+    assert.equal(refreshes, 2);
+    release();
+    await previous;
+    await client.getUser();
+    assert.equal(currentToken, "Bearer new-session-token");
+  } finally { release(); client.dispose(); }
+});
+
+test("protected writes keep their body across one refresh and accept a 204 response", async () => {
+  const attempts = [];
+  const client = new AuthClient("http://localhost:3000", () => {}, async (url, init) => {
+    if (url.endsWith("/login")) return json(session());
+    if (url.endsWith("/refresh")) return json(session("access-two"));
+    attempts.push({ method: init.method, body: init.body, token: new Headers(init.headers).get("Authorization") });
+    return attempts.length === 1 ? json({}, 401) : new Response(null, { status: 204 });
+  });
+  try {
+    await client.login(user.email, "password");
+    const body = JSON.stringify({ apiKey: "" });
+    assert.equal(await client.authenticatedRequest("/api/model-configs/one", { method: "PATCH", body }), undefined);
+    assert.deepEqual(attempts, [
+      { method: "PATCH", body, token: "Bearer access-one" },
+      { method: "PATCH", body, token: "Bearer access-two" },
+    ]);
+  } finally { client.dispose(); }
+});
+
+test("server errors do not retry writes, while a second 401 clears the session", async () => {
+  let attempts = 0;
+  let status = 502;
+  let changed;
+  const client = new AuthClient("http://localhost:3000", value => { changed = value; }, async url => {
+    if (url.endsWith("/login") || url.endsWith("/refresh")) return json(session());
+    ++attempts;
+    return json({ message: "安全错误" }, status);
+  });
+  try {
+    await client.login(user.email, "password");
+    await assert.rejects(client.authenticatedRequest("/api/model-configs", { method: "POST" }), /安全错误/);
+    assert.equal(attempts, 1);
+    assert.deepEqual(changed, user);
+    status = 401;
+    await assert.rejects(client.authenticatedRequest("/api/model-configs"));
+    assert.equal(attempts, 3);
+    assert.equal(changed, null);
+  } finally { client.dispose(); }
 });

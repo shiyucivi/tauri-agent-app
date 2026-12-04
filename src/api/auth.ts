@@ -67,10 +67,10 @@ export class AuthClient {
         signal: AbortSignal.timeout(20000),
       });
     } catch {
-      throw new AuthError("无法连接登录服务，请确认服务已启动后重试。", 0);
+      throw new AuthError("无法连接服务，请确认服务已启动后重试。", 0);
     }
     if (!response.ok) {
-      let message = response.status === 401 ? "登录已失效，请重新登录。" : "登录服务暂时不可用，请稍后重试。";
+      let message = response.status === 401 ? "登录已失效，请重新登录。" : "服务暂时不可用，请稍后重试。";
       try {
         const body = await response.json();
         if (typeof body.message === "string") message = body.message;
@@ -93,6 +93,7 @@ export class AuthClient {
 
   async login(email: string, password: string): Promise<void> {
     const generation = ++this.generation;
+    this.pendingRefresh = undefined;
     const response = await this.request("/api/auth/login", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ email: email.trim(), password }),
@@ -126,26 +127,40 @@ export class AuthClient {
     return pending;
   }
 
-  async getUser(): Promise<AuthUser> {
+  async authenticatedRequest(path: string, init: RequestInit = {}): Promise<unknown> {
     if (!this.session) throw new AuthError("请先登录。", 401);
     const generation = this.generation;
-    const read = () => this.request("/api/auth/me", {
-      method: "GET", headers: { Authorization: `Bearer ${this.session?.access_token ?? ""}` },
-    });
+    let token = "";
+    const send = () => {
+      if (generation !== this.generation || !this.session) throw new AuthError("会话已变更，请重新登录。", 401);
+      token = this.session.access_token;
+      const headers = new Headers(init.headers);
+      headers.set("Authorization", `Bearer ${token}`);
+      return this.request(path, { ...init, headers });
+    };
     try {
       let response: Response;
-      try { response = await read(); }
+      try { response = await send(); }
       catch (error) {
         if (!(error instanceof AuthError) || error.status !== 401) throw error;
-        await this.refresh();
         if (generation !== this.generation) throw new AuthError("会话已变更，请重新登录。", 401);
-        response = await read();
+        // A concurrent request may already have refreshed this token.
+        if (token === this.session?.access_token) await this.refresh();
+        response = await send();
       }
-      return await response.json() as AuthUser;
+      const data = response.status === 204 ? undefined : await response.json().catch(() => {
+        throw new AuthError("服务返回了无效数据，请稍后重试。", 502);
+      });
+      if (generation !== this.generation || !this.session) throw new AuthError("会话已变更，请重新登录。", 401);
+      return data;
     } catch (error) {
       if (generation === this.generation && error instanceof AuthError && error.status === 401) this.setSession(null);
       throw error;
     }
+  }
+
+  async getUser(): Promise<AuthUser> {
+    return await this.authenticatedRequest("/api/auth/me") as AuthUser;
   }
 
   async logout(): Promise<void> {

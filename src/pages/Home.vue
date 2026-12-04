@@ -1,67 +1,41 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, ref } from "vue";
+import { nextTick, onActivated, onBeforeUnmount, ref } from "vue";
 import UAvatar from "@nuxt/ui/components/Avatar.vue";
 import UButton from "@nuxt/ui/components/Button.vue";
 import UChatPrompt from "@nuxt/ui/components/ChatPrompt.vue";
 import UDropdownMenu from "@nuxt/ui/components/DropdownMenu.vue";
 import type { DropdownMenuItem } from "@nuxt/ui";
 import ModelSelector from "../components/chat/ModelSelector.vue";
-import SettingsPage from "./Settings.vue";
-import type { AuthClient, AuthUser } from "../api/auth";
 import { streamChat } from "../api/chat-stream";
-import { loadModelSettings, saveModelSettings, type ModelSettings } from "../utils/model-settings";
+import { signOut } from "../state/auth";
+import { useWorkspace } from "../state/workspace";
 
-const props = defineProps<{ user: AuthUser; auth: AuthClient }>();
-const emit = defineEmits<{ logout: [] }>();
+defineOptions({ name: "Home" });
+const { user, client: modelConfigs, settings, modelsLoading, modelsError, storageError, selectModel, loadModels } = useWorkspace();
 
 const messages = ref<{ role: "user" | "assistant"; content: string }[]>([]);
 const draft = ref("");
 const messageList = ref<HTMLElement | null>(null);
 const messageInput = ref<{ textareaRef: HTMLTextAreaElement | null } | null>(null);
-const currentPage = ref<"chat" | "settings">("chat");
 const userMenuOpen = ref(false);
-const settings = ref<ModelSettings>({ models: [], selectedModelId: "" });
-const storageError = ref("");
 const chatError = ref("");
 const isSending = ref(false);
 const isStreaming = ref(false);
 let conversationGeneration = 0;
-try { settings.value = loadModelSettings(); }
-catch { storageError.value = "无法读取本地模型配置，请在用户设置中重新配置。"; }
 onBeforeUnmount(() => { ++conversationGeneration; });
-const userMenuItems: DropdownMenuItem[] = [
-  { label: "用户设置", type: "label" },
-  { label: "设置", icon: "i-lucide-settings", onSelect: openSettings },
-  { label: "退出登录", icon: "i-lucide-log-out", onSelect: () => { userMenuOpen.value = false; emit("logout"); } },
-];
-
-function applySettings(value: ModelSettings) {
-  settings.value = value;
-  storageError.value = "";
-}
-
-function selectModel(id: string) {
-  try {
-    applySettings(saveModelSettings({ ...settings.value, selectedModelId: id }));
-  } catch {
-    storageError.value = "无法保存模型选择，请检查本地存储空间或权限。";
-  }
-}
-
-function openSettings() {
-  userMenuOpen.value = false;
-  currentPage.value = "settings";
-}
-
-async function showChat() {
-  currentPage.value = "chat";
+onActivated(async () => {
   await scrollMessages();
   messageInput.value?.textareaRef?.focus();
-}
+});
+const userMenuItems: DropdownMenuItem[] = [
+  { label: "用户设置", type: "label" },
+  { label: "设置", icon: "i-lucide-settings", to: { name: "settings" }, onSelect: () => { userMenuOpen.value = false; } },
+  { label: "退出登录", icon: "i-lucide-log-out", onSelect: () => { userMenuOpen.value = false; void signOut(); } },
+];
 
 async function sendMessage() {
   const text = draft.value.trim();
-  if (!text || isSending.value) return;
+  if (!text || isSending.value || modelsLoading.value || modelsError.value) return;
   const generation = conversationGeneration;
   const model = settings.value.models.find((item) => item.id === settings.value.selectedModelId);
   if (!model) {
@@ -78,10 +52,10 @@ async function sendMessage() {
   await scrollMessages();
 
   try {
-    await props.auth.getUser();
+    const config = await modelConfigs.get(model.id);
     if (generation !== conversationGeneration) return;
     await streamChat(
-      { baseUrl: model.baseUrl, apiKey: model.apiKey, model: model.model },
+      { baseUrl: config.baseUrl, apiKey: config.apiKey, model: config.model },
       text,
       (content) => {
         if (generation !== conversationGeneration) return;
@@ -116,7 +90,7 @@ async function scrollMessages() {
 
 <template>
   <div class="h-dvh bg-default text-default">
-    <div v-show="currentPage === 'chat'" class="grid h-full grid-cols-[8rem_minmax(0,1fr)] sm:grid-cols-[14rem_minmax(0,1fr)]">
+    <div class="grid h-full grid-cols-[8rem_minmax(0,1fr)] sm:grid-cols-[14rem_minmax(0,1fr)]">
       <aside class="flex min-w-0 flex-col border-e border-default bg-muted/40 px-2 pt-6 pb-3 sm:px-3" aria-label="主侧边栏">
         <section class="min-h-0 flex-1" aria-labelledby="history-title">
           <h2 id="history-title" class="px-3 text-xs font-medium text-muted">历史对话</h2>
@@ -198,21 +172,20 @@ async function scrollMessages() {
               color="neutral"
               icon="i-lucide-arrow-up"
               :loading="isSending"
-              :disabled="isSending || !draft.trim()"
+              :disabled="isSending || modelsLoading || !!modelsError || !draft.trim()"
             >
               {{ isSending ? "发送中…" : "发送" }}
             </UButton>
           </template>
         </UChatPrompt>
         <p v-if="chatError" class="mt-2 text-xs leading-5 text-error" role="alert">{{ chatError }}</p>
+        <p v-if="modelsLoading" class="mt-2 text-xs leading-5 text-muted" role="status">正在加载模型配置…</p>
+        <div v-else-if="modelsError" class="mt-2 flex items-center gap-2">
+          <p class="text-xs leading-5 text-error" role="alert">{{ modelsError }}</p>
+          <UButton color="neutral" variant="link" size="xs" @click="loadModels">重试</UButton>
+        </div>
         <p v-if="storageError" class="mt-2 text-xs leading-5 text-error" role="alert">{{ storageError }}</p>
       </main>
     </div>
-    <SettingsPage
-      v-if="currentPage === 'settings'"
-      :settings="settings"
-      @update:settings="applySettings"
-      @back="showChat"
-    />
   </div>
 </template>

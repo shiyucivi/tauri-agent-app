@@ -8,7 +8,13 @@
 
 输入区左下角可选择模型。设置页通过“返回对话”回到主页面，当前消息与输入草稿会保留。
 
-模型配置及当前选择使用 localStorage 保存在此设备，刷新或重启后恢复。API Key 在界面中遮蔽显示，但在本地缓存中以明文保存；清除应用缓存会移除配置。开发页面与打包应用使用各自的本地缓存。
+页面使用 Vue Router 的 Hash 路由，适配 Tauri 打包后的静态资源加载：`/#/login` 为登录页，`/#/` 为聊天页，`/#/settings` 为设置页。聊天页通过 KeepAlive 缓存，路由前进、后退和进入设置后返回都会保留消息与草稿；退出登录会销毁整个用户工作区。
+
+未登录时访问聊天或设置路由会跳转登录，成功后返回目标页面。刷新或重启应用需要重新登录；登录状态下访问登录路由会返回聊天页。保存或删除模型配置期间会拦截离开设置页的导航，包括浏览器后退；会话失效时仍会跳转登录。
+
+模型配置通过 `tauri-agent-server` 保存到当前账号的 Supabase 数据中。登录后加载配置摘要，发送消息时读取所选配置详情，将 API Key 临时交给 Tauri 的本机模型调用。新增配置和密钥不写入 localStorage；本机仅按用户 ID 保存当前选择的模型 ID，删除当前配置后自动选择首个可用模型。
+
+编辑时 API Key 留空表示保留原密钥，填写新值表示替换；勾选“清除已保存的 API Key”则清空。加载失败可重试，保存或删除失败保留当前数据。旧版本的本地配置保留原样，不自动上传或导入。
 
 ## 开发
 
@@ -19,6 +25,8 @@
 `../tauri-agent-server/` 是独立 Git 仓库中的 Axum 服务。密码由 Supabase Auth 存储和验证，`public.users` 仅保存与 `auth.users.id` 关联的用户资料。后端使用 Publishable key 调用 Supabase Auth，并通过 `/auth/v1/user` 验证受保护请求中的 Bearer JWT；用户资料查询也携带该用户的令牌，由 RLS 限制为自己的资料。客户端不能创建资料、读取他人资料或修改邮箱、用户 ID。
 
 先将 `supabase/migrations/20261129055010_create_users.sql` 应用到对应 Supabase 项目（通过 MCP、Supabase CLI 或 SQL Editor）。迁移会创建用户表、RLS 策略和 Auth 用户同步触发器，并补齐已有 Auth 用户的资料。迁移只需执行一次。
+
+模型配置还需要应用 `supabase/migrations/20261203090500_create_model_api_configs.sql`，并在服务端 `.env` 设置 `MODEL_API_KEY_ENCRYPTION_KEY`。该值是 Base64 编码的 32 字节随机主密钥，用于 AES-256-GCM 加密 API Key。生成方式及备份要求见 `../tauri-agent-server/README.md`，不要把主密钥写入前端环境变量。
 
 在 Supabase Dashboard 的 Authentication → Users → Add user → Create new user 创建邮箱密码用户，并为管理员创建的测试账号开启确认状态。不要把密码插入 `public.users`。也可以在 `../tauri-agent-server/.env` 单独设置服务端 `SUPABASE_SECRET_KEY`，再使用管理员脚本生成随机密码并创建一个已确认用户：
 
@@ -47,13 +55,20 @@ npm run tauri dev
 | POST | `/api/auth/refresh` | JSON `{ "refresh_token": "..." }`，轮换会话令牌 |
 | GET | `/api/auth/me` | Bearer JWT，返回当前用户资料 |
 | POST | `/api/auth/logout` | Bearer JWT，撤销当前会话的刷新令牌 |
+| GET | `/api/model-configs` | Bearer JWT，加载配置摘要列表，不含 API Key |
+| POST | `/api/model-configs` | Bearer JWT，创建配置并返回摘要 |
+| GET | `/api/model-configs/{id}` | Bearer JWT，发送消息前读取完整配置 |
+| PATCH | `/api/model-configs/{id}` | Bearer JWT，编辑配置，省略 Key 保留原值，空字符串清空 |
+| DELETE | `/api/model-configs/{id}` | Bearer JWT，删除配置 |
 | GET | `/health` | 本地服务存活状态 |
 
 Access token 和 refresh token 只保留在前端内存，不写入 localStorage、sessionStorage 或日志。登录页提交后清空密码框；自动刷新采用单一并发请求，防止重复使用轮换令牌。退出后先清除本地状态，再请求远端撤销会话。Supabase 已签发的 JWT 在到期前可能仍然有效，不应把前端登录页作为后端鉴权的替代；新增受保护服务接口时同样需要服务器验证。登录和刷新接口每个来源 IP 每分钟最多 10 次请求，错误密码返回通用信息，认证响应设置 `Cache-Control: no-store`。
 
-模型配置仍保存在本机，缓存键按 Auth 用户 ID 隔离，不自动归属之前匿名保存的配置。切换账号会清空当前对话与草稿；本次不包含用户模型配置的云端同步。Tauri 模型接口使用用户本机配置的 API Key，云端用户数据访问则通过经过鉴权的 Axum 服务。
+模型配置请求复用鉴权客户端：自动附带 Bearer JWT，401 时共享一次令牌刷新并重试；其他失败不会自动重放写请求。退出或切换账号后，旧请求结果会被丢弃，当前对话、草稿和临时密钥随页面销毁。Tauri 仍在本机调用模型服务，配置和密钥从经过鉴权的 Axum 接口读取。
 
-运行鉴权测试：`cargo test --manifest-path ../tauri-agent-server/Cargo.toml` 和 `npm test`。后端测试使用本地模拟 Supabase，不会创建云端用户。`npm run test:e2e` 使用本机 Edge 验证桌面、窄屏登录及退出流程；其他系统可在 `playwright.config.ts` 中更改浏览器 channel。
+运行鉴权及配置测试：`cargo test --manifest-path ../tauri-agent-server/Cargo.toml` 和 `npm test`。后端测试使用本地模拟 Supabase，不会创建云端用户。`npm run test:e2e` 使用本机 Edge 验证桌面、窄屏登录、云端配置 CRUD、密钥保留/清空、发送前读取详情及退出流程；接口和 Tauri IPC 使用测试替身，不消耗模型额度。其他系统可在 `playwright.config.ts` 中更改浏览器 channel。
+
+可设置 `$env:PLAYWRIGHT_BROWSER = "chrome"` 使用本机 Chrome。也可运行 `npx playwright install chromium --only-shell` 安装配套测试浏览器，再设置 `$env:PLAYWRIGHT_BROWSER = "chromium"` 后运行 `npm run test:e2e`，适用于本机 Edge 无头进程不稳定的环境。
 
 主 UI 框架为 Nuxt UI，使用其 ChatPrompt、DropdownMenu、Select、Avatar、Button、FormField 和 Input 组件。页面布局、间距、颜色和响应式样式使用 Tailwind 工具类；全局主题位于 `src/styles.css`，组件主题配置位于 `vite.config.ts`。Lucide 图标在构建时本地打包。
 
@@ -144,12 +159,16 @@ npm run tauri build
 
 ## 目录
 
-- `src/App.vue`：应用外壳、登录状态和页面入口。
+- `src/App.vue`：应用外壳和顶层 RouterView，登录状态变化时触发路由跳转。
+- `src/router.ts`：Hash 路由、登录守卫和登录后的目标页面。
+- `src/state/auth.ts`：共享的内存鉴权状态和登录、退出操作。
+- `src/state/workspace.ts`：当前用户工作区的模型列表、选择状态和加载操作。
 - `src/api/`：统一管理接口请求；`auth.ts` 封装登录服务 HTTP 请求，`chat-stream.ts` 封装 Tauri 流式模型调用。页面通过这里的模块调用接口。
-- `src/pages/`：页面级组件；`Home.vue` 管理对话及设置页切换，`Login.vue` 为登录页，`Settings.vue` 为设置页。
+- `src/pages/`：路由页面；`Workspace.vue` 提供共享状态并缓存聊天页，`Home.vue` 为聊天页，`Login.vue` 为登录页，`Settings.vue` 为设置页。
 - `src/components/chat/`：对话类组件，目前包含模型选择器 `ModelSelector.vue`。
 - `src/components/settings/`：设置类组件，目前包含模型配置表单 `ModelSettingsForm.vue`。
-- `src/utils/model-settings.ts`：模型配置校验和本地缓存读写。
+- `src/utils/model-settings.ts`：模型配置校验和按用户保存本机模型选择。
+- `src/api/model-configs.ts`：模型配置接口客户端，区分配置摘要和含密钥的详情。
 - `src/constants/system-prompt.ts`：内置系统提示词。
 - `src/main.ts`：Vue 应用入口；全局样式为 `src/styles.css`。
 - `src-tauri/src/`：Rust 入口。

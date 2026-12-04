@@ -3,16 +3,15 @@ import { ref } from "vue";
 import UButton from "@nuxt/ui/components/Button.vue";
 import UFormField from "@nuxt/ui/components/FormField.vue";
 import UInput from "@nuxt/ui/components/Input.vue";
+import { loginLoading as loading, loginError as error, signIn } from "../state/auth";
 
-defineProps<{ loading: boolean; error: string }>();
-const emit = defineEmits<{ login: [email: string, password: string]; clearError: [] }>();
 const email = ref("");
 const password = ref("");
 const showPassword = ref(false);
 
 function submit() {
   if (!email.value.trim() || !password.value) return;
-  emit("login", email.value.trim(), password.value);
+  void signIn(email.value.trim(), password.value);
   password.value = "";
 }
 </script>
@@ -29,7 +28,7 @@ function submit() {
       <div class="rounded-3xl border border-default bg-default p-7 shadow-sm sm:p-8">
         <h1 id="login-title" class="text-2xl font-semibold tracking-tight">欢迎回来</h1>
         <p class="mt-2 text-sm leading-6 text-muted">登录你的账号，开始与 AI 协作。</p>
-        <form class="mt-7 flex flex-col gap-5" @submit.prevent="submit" @input="emit('clearError')">
+        <form class="mt-7 flex flex-col gap-5" @submit.prevent="submit" @input="error = ''">
           <UFormField label="邮箱" name="email" required>
             <UInput id="login-email" v-model="email" type="email" placeholder="输入邮箱地址" autocomplete="username" inputmode="email" :maxlength="254" :disabled="loading" required class="w-full" size="lg" />
           </UFormField>
