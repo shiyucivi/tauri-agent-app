@@ -6,13 +6,41 @@ use async_openai::{
     config::OpenAIConfig,
     error::OpenAIError,
     types::responses::{
-        CreateResponse, EasyInputMessage, FunctionCallOutputItemParam, IncludeEnum, InputItem,
-        Item, OutputItem, Response, Role, Status, Tool,
+        CreateResponse, EasyInputContent, EasyInputMessage, FunctionCallOutputItemParam,
+        IncludeEnum, InputItem, Item, OutputItem, Response, Role, Status, Tool,
     },
 };
 
 use crate::api_config::ApiConfig;
 use crate::tools::calculator::{CalculatorArgs, calculator};
+
+/// Sends the full conversation history in order and returns the complete response.
+/// Append `response.output.into_iter().map(InputItem::from)` before the next call.
+pub async fn chat(config: ApiConfig, messages: Vec<InputItem>) -> Result<Response> {
+    ensure!(!messages.is_empty(), "Messages must not be empty.");
+    for item in &messages {
+        if let InputItem::EasyMessage(message) = item {
+            let has_content = match &message.content {
+                EasyInputContent::Text(text) => !text.trim().is_empty(),
+                EasyInputContent::ContentList(content) => !content.is_empty(),
+            };
+            ensure!(has_content, "Message must not be empty.");
+        }
+    }
+    let client = Client::with_config(config.to_openai_config().map_err(anyhow::Error::msg)?);
+    let request = config
+        .response_request(messages)
+        .include(vec![IncludeEnum::ReasoningEncryptedContent])
+        .stream(false)
+        .build()
+        .context("Failed to build the model request.")?;
+
+    tracing::info!("Starting multi-turn response");
+    let response = create_response(&client, request).await?;
+    ensure_completed(&response)?;
+    tracing::info!("Multi-turn response finished");
+    Ok(response)
+}
 
 pub async fn chat_complete(config: ApiConfig, message: &str) -> Result<String> {
     let text = message.trim();

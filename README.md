@@ -92,6 +92,7 @@ npm run tauri dev
 - 所有模型请求使用 async-openai 的 Responses API，请求地址为 `{base_url}/responses`，显式设置 `store: false`。API 根地址不应包含 `/responses`；模型服务必须支持此接口。
 - 使用 SDK 的 `byot` 接收 JSON，在按 SDK 类型解析前忽略千问返回的空 `tool_usage: {}`，兼容 async-openai 0.43 对该字段的必填子字段要求。普通响应和流式事件中的响应均作相同处理，其余字段继续严格解析。
 - `llm::complete::chat_complete(config, message)` 返回 `anyhow::Result<String>`，通过 `input` 发送当前用户文字，关闭流式返回并汇总 `output` 中的文本，由 `commands::chat_complete` 调用。失败或未完成的响应返回错误。
+- `llm::complete::chat(config, messages)` 接收 `Vec<async_openai::types::responses::InputItem>`，按原顺序发送多轮历史，返回 `anyhow::Result<Response>`，保留完整输出项和响应元数据；失败或未完成的响应返回错误。调用方使用 `history.extend(response.output.into_iter().map(InputItem::from))` 追加模型输出，再追加新的用户消息；需要文字时使用 `response.output_text()`。请求包含加密推理内容，便于在 `store: false` 时回传推理项。
 - `llm::complete::chat_complete_with_tools(config, message, tools)` 使用 Responses 格式的函数工具；执行计算器后，将模型输出和对应 `call_id` 的 `function_call_output` 一同回传，支持同一轮的多个函数调用，不依赖服务端存储会话。
 - `llm::structured::chat_complete_structured(config, message)` 使用 `text.format` 中的 JSON Schema 约束模型输出，返回 `anyhow::Result<ActionPlan>`；GAIA 求解也使用同一接口。
 - `commands::chat_stream` 调用 `llm::stream::chat_stream`，将 `response.output_text.delta` 转为 Tauri Channel 的 `delta`，收到 `response.completed` 后发送 `done`。失败、截断、拒答及缺少完成事件的响应发送 `error`；120 秒超时覆盖请求建立和完整响应流。
@@ -103,6 +104,7 @@ npm run tauri dev
 `src-tauri/examples/` 中的示例直接调用 Rust 函数，无需启动 Tauri 窗口：
 
 - `chat_complete.rs`：调用 `chat_complete`，打印模型返回的原始文字。
+- `chat.rs`：调用 `chat` 连续对话两轮，使用 `InputItem::from` 将第一轮完整输出加入历史，再发送追问。运行：`cargo run --manifest-path src-tauri/Cargo.toml --example chat`。
 - `chat_complete_structured.rs`：调用 `chat_complete_structured`，将 `ActionPlan` 打印为格式化 JSON；模型需支持 JSON Schema 结构化输出。
 - `chat_stream.rs`：调用 `chat_stream`，分片通过 `chat_stream` target 的 tracing 事件连续输出，不添加日志前缀或额外换行，结束时统一补一个换行。
 - `chat_concurrency.rs`：并发调用 `chat_stream_with_retry`，通过 tracing 输出各任务的结果和错误。

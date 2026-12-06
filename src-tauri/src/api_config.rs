@@ -1,5 +1,5 @@
 use async_openai::config::OpenAIConfig;
-use async_openai::types::responses::CreateResponseArgs;
+use async_openai::types::responses::{CreateResponseArgs, InputParam};
 use serde::Deserialize;
 use url::Url;
 
@@ -15,9 +15,9 @@ pub struct ApiConfig {
 }
 
 impl ApiConfig {
-    pub(crate) fn response_request(&self, message: &str) -> CreateResponseArgs {
+    pub(crate) fn response_request(&self, input: impl Into<InputParam>) -> CreateResponseArgs {
         let mut request = CreateResponseArgs::default();
-        request.model(self.model.trim()).input(message).store(false);
+        request.model(self.model.trim()).input(input).store(false);
         let system_prompt = self.system_prompt.trim();
         if !system_prompt.is_empty() {
             request.instructions(system_prompt);

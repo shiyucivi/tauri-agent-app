@@ -1,11 +1,12 @@
 use std::time::Duration;
 
+use async_openai::types::responses::InputItem;
 use serde_json::{Value, json};
 use tauri_agent_app_lib::{
     api_config::ApiConfig,
     commands::{ChatStreamEvent, chat_stream},
     llm::{
-        complete::{chat_complete, chat_complete_with_tools},
+        complete::{chat, chat_complete, chat_complete_with_tools},
         structured::chat_complete_structured,
     },
     tools::builtin_tools,
@@ -272,6 +273,143 @@ async fn gaia_evaluation_records_refusals_without_attempting_to_parse_json() {
         assert_eq!(result.is_solvable, Some(false));
         assert!(!result.unsolvable_reason.unwrap().is_empty());
         assert!(result.error.is_none());
+        server.await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn chat_sends_ordered_history_and_preserves_message_content() {
+    let messages = json!([
+        {"role": "system", "content": "你是一位助手。"},
+        {"role": "developer", "content": "记住用户提供的信息。"},
+        {"role": "user", "content": " 我叫小明。\n "},
+        {"role": "assistant", "content": " 你好，小明！ "},
+        {"role": "user", "content": "我叫什么名字？"}
+    ]);
+    let expected = " 你叫小明。\n ";
+    let (base_url, server) = mock_api("200 OK", response(json!(expected))).await;
+    let mut api = config(base_url);
+    api.system_prompt = " 请用中文回答。 ".into();
+    let reply = chat(api, serde_json::from_value(messages.clone()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(reply.output_text().as_deref(), Some(expected));
+    assert_eq!(reply.id, "resp-test");
+
+    let (headers, request) = server.await.unwrap();
+    assert!(headers.starts_with("POST /v1/responses HTTP/1.1\r\n"));
+    assert_eq!(request["model"], "test-model");
+    assert_eq!(request["instructions"], "请用中文回答。");
+    assert_eq!(request["stream"], false);
+    assert_eq!(request["store"], false);
+    assert_eq!(request["include"], json!(["reasoning.encrypted_content"]));
+    assert!(request.get("previous_response_id").is_none());
+    assert!(request.get("messages").is_none());
+    let input = request["input"].as_array().unwrap();
+    let history = messages.as_array().unwrap();
+    assert_eq!(input.len(), history.len());
+    for (actual, expected) in input.iter().zip(history) {
+        assert_eq!(actual["role"], expected["role"]);
+        assert_eq!(actual["content"], expected["content"]);
+    }
+}
+
+#[tokio::test]
+async fn chat_validates_history_and_config_before_sending() {
+    for (messages, expected) in [
+        (json!([]), "Messages must not be empty."),
+        (
+            json!([{"role": "user", "content": " \n\t "}]),
+            "Message must not be empty.",
+        ),
+        (
+            json!([
+                {"role": "user", "content": "你好"},
+                {"role": "assistant", "content": []},
+                {"role": "user", "content": "继续"}
+            ]),
+            "Message must not be empty.",
+        ),
+    ] {
+        let error = chat(
+            config("http://127.0.0.1:1/v1".into()),
+            serde_json::from_value(messages).unwrap(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.to_string(), expected);
+    }
+
+    let messages: Vec<InputItem> =
+        serde_json::from_value(json!([{"role": "user", "content": "你好"}])).unwrap();
+    let error = chat(config("ftp://example.com/v1".into()), messages)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("API URL"));
+}
+
+#[tokio::test]
+async fn chat_replays_output_items_and_returns_tool_only_responses() {
+    let mut first = response(Value::Null);
+    first["output"] = json!([
+        {"type": "reasoning", "id": "reasoning-test", "summary": [],
+         "encrypted_content": "encrypted-thought"},
+        {"type": "function_call", "id": "fc-1", "call_id": "call-1", "name": "calculator",
+         "arguments": r#"{"operator":"multiply","arg1":2,"arg2":3}"#}
+    ]);
+    let (base_url, server) = mock_responses(vec![
+        (
+            "200 OK".into(),
+            "application/json".into(),
+            first.to_string(),
+        ),
+        (
+            "200 OK".into(),
+            "application/json".into(),
+            response(json!("6")).to_string(),
+        ),
+    ])
+    .await;
+    let api = config(base_url);
+    let initial = json!({"role": "user", "content": "计算 2 * 3"});
+    let mut history: Vec<InputItem> = vec![serde_json::from_value(initial.clone()).unwrap()];
+    let reply = chat(api.clone(), history.clone()).await.unwrap();
+    assert!(reply.output_text().is_none());
+    assert_eq!(
+        serde_json::to_value(&reply.output).unwrap(),
+        first["output"]
+    );
+    history.extend(reply.output.into_iter().map(InputItem::from));
+    let tool_result = json!({"type": "function_call_output", "call_id": "call-1", "output": "6"});
+    history.push(serde_json::from_value(tool_result.clone()).unwrap());
+    let reply = chat(api, history).await.unwrap();
+    assert_eq!(reply.output_text().as_deref(), Some("6"));
+
+    let requests = server.await.unwrap();
+    for (_, request) in &requests {
+        assert_eq!(request["store"], false);
+        assert_eq!(request["include"], json!(["reasoning.encrypted_content"]));
+        assert!(request.get("previous_response_id").is_none());
+    }
+    let input = requests[1].1["input"].as_array().unwrap();
+    assert_eq!(input.len(), 4);
+    assert_eq!(input[0]["role"], initial["role"]);
+    assert_eq!(input[0]["content"], initial["content"]);
+    assert_eq!(input[1], first["output"][0]);
+    assert_eq!(input[2], first["output"][1]);
+    assert_eq!(input[3], tool_result);
+}
+
+#[tokio::test]
+async fn chat_rejects_failed_and_incomplete_responses() {
+    for status in ["failed", "incomplete", "cancelled"] {
+        let mut body = response(json!("部分回复"));
+        body["status"] = json!(status);
+        let (base_url, server) = mock_api("200 OK", body).await;
+        let messages =
+            serde_json::from_value(json!([{"role": "user", "content": "你好"}])).unwrap();
+        let error = chat(config(base_url), messages).await.unwrap_err();
+        assert!(error.to_string().contains("did not complete"));
         server.await.unwrap();
     }
 }
