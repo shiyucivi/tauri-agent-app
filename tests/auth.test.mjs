@@ -136,11 +136,11 @@ test("a protected response completed after logout is discarded", async () => {
     if (url.endsWith("/login")) return json(session());
     if (url.endsWith("/logout")) return new Response(null, { status: 204 });
     await gate;
-    return json({ apiKey: "never-return-this-stale-key" });
+    return json(user);
   });
   try {
     await client.login(user.email, "password");
-    const pending = client.authenticatedRequest("/api/model-configs/one");
+    const pending = client.getUser();
     const rejected = assert.rejects(pending, /会话已变更/);
     await client.logout();
     release();
@@ -185,8 +185,8 @@ test("protected writes keep their body across one refresh and accept a 204 respo
   });
   try {
     await client.login(user.email, "password");
-    const body = JSON.stringify({ apiKey: "" });
-    assert.equal(await client.authenticatedRequest("/api/model-configs/one", { method: "PATCH", body }), undefined);
+    const body = JSON.stringify({ value: "" });
+    assert.equal(await client.authenticatedRequest("/api/protected-resource", { method: "PATCH", body }), undefined);
     assert.deepEqual(attempts, [
       { method: "PATCH", body, token: "Bearer access-one" },
       { method: "PATCH", body, token: "Bearer access-two" },
@@ -205,11 +205,11 @@ test("server errors do not retry writes, while a second 401 clears the session",
   });
   try {
     await client.login(user.email, "password");
-    await assert.rejects(client.authenticatedRequest("/api/model-configs", { method: "POST" }), /安全错误/);
+    await assert.rejects(client.authenticatedRequest("/api/protected-resource", { method: "POST" }), /安全错误/);
     assert.equal(attempts, 1);
     assert.deepEqual(changed, user);
     status = 401;
-    await assert.rejects(client.authenticatedRequest("/api/model-configs"));
+    await assert.rejects(client.authenticatedRequest("/api/protected-resource"));
     assert.equal(attempts, 3);
     assert.equal(changed, null);
   } finally { client.dispose(); }

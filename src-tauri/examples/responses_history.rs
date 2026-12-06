@@ -2,12 +2,13 @@ mod common;
 
 use anyhow::Result;
 use async_openai::types::responses::{EasyInputMessage, InputItem, Role};
-use tauri_agent_app_lib::llm::complete::chat;
+use tauri_agent_app_lib::llm::responses::response_with_history;
 
 #[tokio::main]
 async fn main() -> Result<()> {
     common::init_tracing()?;
-    let config = common::config_from_env()?;
+    let (config, model) = common::config_from_env()?;
+    let client = config.create_client().map_err(anyhow::Error::msg)?;
     let mut messages: Vec<InputItem> = vec![
         EasyInputMessage {
             role: Role::User,
@@ -16,7 +17,7 @@ async fn main() -> Result<()> {
         }
         .into(),
     ];
-    let response = chat(config.clone(), messages.clone()).await?;
+    let response = response_with_history(&client, &config, &model, messages.clone()).await?;
     tracing::info!("{}", response.output_text().unwrap_or_default());
     messages.extend(response.output.into_iter().map(InputItem::from));
     messages.push(
@@ -27,7 +28,7 @@ async fn main() -> Result<()> {
         }
         .into(),
     );
-    let response = chat(config, messages).await?;
+    let response = response_with_history(&client, &config, &model, messages).await?;
     tracing::info!("{}", response.output_text().unwrap_or_default());
     Ok(())
 }

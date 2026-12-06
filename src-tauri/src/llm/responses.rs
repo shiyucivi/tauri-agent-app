@@ -16,7 +16,12 @@ use crate::tools::calculator::{CalculatorArgs, calculator};
 
 /// Sends the full conversation history in order and returns the complete response.
 /// Append `response.output.into_iter().map(InputItem::from)` before the next call.
-pub async fn chat(config: ApiConfig, messages: Vec<InputItem>) -> Result<Response> {
+pub async fn response_with_history(
+    client: &Client<OpenAIConfig>,
+    config: &ApiConfig,
+    model: &str,
+    messages: Vec<InputItem>,
+) -> Result<Response> {
     ensure!(!messages.is_empty(), "Messages must not be empty.");
     for item in &messages {
         if let InputItem::EasyMessage(message) = item {
@@ -27,34 +32,37 @@ pub async fn chat(config: ApiConfig, messages: Vec<InputItem>) -> Result<Respons
             ensure!(has_content, "Message must not be empty.");
         }
     }
-    let client = Client::with_config(config.to_openai_config().map_err(anyhow::Error::msg)?);
     let request = config
-        .response_request(messages)
+        .response_request(model, messages)?
         .include(vec![IncludeEnum::ReasoningEncryptedContent])
         .stream(false)
         .build()
         .context("Failed to build the model request.")?;
 
     tracing::info!("Starting multi-turn response");
-    let response = create_response(&client, request).await?;
+    let response = create_response(client, request).await?;
     ensure_completed(&response)?;
     tracing::info!("Multi-turn response finished");
     Ok(response)
 }
 
-pub async fn chat_complete(config: ApiConfig, message: &str) -> Result<String> {
+pub async fn response_text(
+    client: &Client<OpenAIConfig>,
+    config: &ApiConfig,
+    model: &str,
+    message: &str,
+) -> Result<String> {
     let text = message.trim();
     ensure!(!text.is_empty(), "Message must not be empty.");
-    let client = Client::with_config(config.to_openai_config().map_err(anyhow::Error::msg)?);
     let request = config
-        .response_request(text)
+        .response_request(model, text)?
         .stream(false)
         .build()
         .context("Failed to build the model request.")?;
 
     tracing::info!("Starting single-turn response");
-    let response = create_response(&client, request).await?;
-    let content = response_text(&response)?;
+    let response = create_response(client, request).await?;
+    let content = extract_output_text(&response)?;
     tracing::info!("Single-turn response finished");
     Ok(content)
 }
@@ -65,7 +73,7 @@ pub(crate) async fn create_response(
 ) -> Result<Response> {
     let response = async {
         let value: serde_json::Value = client.responses().create_byot(request).await?;
-        super::response::deserialize(value)
+        super::deserialize(value)
     };
     match tokio::time::timeout(Duration::from_secs(120), response).await {
         Ok(Ok(response)) => Ok(response),
@@ -105,7 +113,7 @@ pub(crate) fn ensure_completed(response: &Response) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn response_text(response: &Response) -> Result<String> {
+pub(super) fn extract_output_text(response: &Response) -> Result<String> {
     ensure_completed(response)?;
     response
         .output_text()
@@ -113,14 +121,15 @@ pub(super) fn response_text(response: &Response) -> Result<String> {
         .context("The model returned no text.")
 }
 
-pub async fn chat_complete_with_tools(
-    config: ApiConfig,
+pub async fn response_with_tools(
+    client: &Client<OpenAIConfig>,
+    config: &ApiConfig,
+    model: &str,
     message: &str,
     tools: Vec<Tool>,
 ) -> Result<String> {
     let text = message.trim();
     ensure!(!text.is_empty(), "Message must not be empty.");
-    let client = Client::with_config(config.to_openai_config().map_err(anyhow::Error::msg)?);
     let mut input: Vec<InputItem> = vec![
         EasyInputMessage {
             role: Role::User,
@@ -130,22 +139,21 @@ pub async fn chat_complete_with_tools(
         .into(),
     ];
     let mut request = config
-        .response_request(text)
-        .input(input.clone())
+        .response_request(model, input.clone())?
         .include(vec![IncludeEnum::ReasoningEncryptedContent])
         .stream(false)
         .tools(tools)
         .build()
         .context("Failed to build the model request.")?;
 
-    let response = create_response(&client, request.clone()).await?;
+    let response = create_response(client, request.clone()).await?;
     ensure_completed(&response)?;
     if !response
         .output
         .iter()
         .any(|item| matches!(item, OutputItem::FunctionCall(_)))
     {
-        return response_text(&response);
+        return extract_output_text(&response);
     }
 
     // Replay the output locally so tool calls work with response storage disabled.
@@ -178,5 +186,5 @@ pub async fn chat_complete_with_tools(
     }
     request.input = input.into();
     request.tools = None;
-    response_text(&create_response(&client, request).await?)
+    extract_output_text(&create_response(client, request).await?)
 }

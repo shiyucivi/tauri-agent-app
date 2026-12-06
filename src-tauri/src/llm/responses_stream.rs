@@ -1,24 +1,25 @@
 use crate::api_config::ApiConfig;
 use anyhow::{Context, Result, anyhow, ensure};
-use async_openai::{Client, types::responses::ResponseStreamEvent};
+use async_openai::{Client, config::OpenAIConfig, types::responses::ResponseStreamEvent};
 use backon::{ExponentialBuilder, Retryable};
 use futures::{Stream, StreamExt};
 
-pub async fn chat_stream(
-    config: ApiConfig,
+pub async fn stream_response(
+    client: &Client<OpenAIConfig>,
+    config: &ApiConfig,
+    model: &str,
     message: &str,
 ) -> Result<impl Stream<Item = Result<String>>> {
     let text = message.trim();
     ensure!(!text.is_empty(), "Message must not be empty.");
-    let client = Client::with_config(config.to_openai_config().map_err(anyhow::Error::msg)?);
 
     let request = config
-        .response_request(text)
+        .response_request(model, text)?
         .stream(true)
         .build()
         .context("Failed to build the model request.")?;
 
-    tracing::info!("Starting stream completion");
+    tracing::info!("Starting response stream");
     let mut stream = client
         .responses()
         .create_stream_byot::<_, serde_json::Value>(request)
@@ -26,10 +27,10 @@ pub async fn chat_stream(
 
     Ok(async_stream::stream! {
         while let Some(event) = stream.next().await {
-            match event.and_then(super::response::deserialize::<ResponseStreamEvent>) {
+            match event.and_then(super::deserialize::<ResponseStreamEvent>) {
                 Ok(ResponseStreamEvent::ResponseOutputTextDelta(event)) => yield Ok(event.delta),
                 Ok(ResponseStreamEvent::ResponseCompleted(event)) => {
-                    if let Err(error) = super::complete::ensure_completed(&event.response) {
+                    if let Err(error) = super::responses::ensure_completed(&event.response) {
                         yield Err(error);
                     }
                     return;
@@ -59,10 +60,14 @@ pub async fn chat_stream(
     })
 }
 
-pub async fn chat_stream_with_retry(config: ApiConfig, message: &str) -> Result<String> {
+pub async fn stream_response_with_retry(
+    client: &Client<OpenAIConfig>,
+    config: &ApiConfig,
+    model: &str,
+    message: &str,
+) -> Result<String> {
     let op = || async {
-        let config = config.clone();
-        let s = chat_stream(config, message).await?;
+        let s = stream_response(client, config, model, message).await?;
         futures::pin_mut!(s);
         let mut output = String::new();
         while let Some(result) = s.next().await {
@@ -71,7 +76,7 @@ pub async fn chat_stream_with_retry(config: ApiConfig, message: &str) -> Result<
                     output.push_str(&txt);
                 }
                 Err(err) => {
-                    tracing::error!("\nError while streaming: {}", err);
+                    tracing::error!("Error while reading the model response stream");
                     return Err(err);
                 }
             }

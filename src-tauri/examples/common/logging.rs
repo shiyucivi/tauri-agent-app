@@ -36,7 +36,7 @@ where
         writer: format::Writer<'_>,
         event: &Event<'_>,
     ) -> fmt::Result {
-        if event.metadata().target() == "chat_stream" {
+        if event.metadata().target() == "responses_stream" {
             ctx.field_format().format_fields(writer, event)
         } else {
             self.normal.format_event(ctx, writer, event)
@@ -97,14 +97,14 @@ mod tests {
     fn fragments_are_concatenated_verbatim_and_flushed_immediately() {
         let captured = Arc::new(Mutex::new(Captured::default()));
         capture_logs(&captured, || {
-            tracing::info!(target: "chat_stream", "你");
+            tracing::info!(target: "responses_stream", "你");
             let first_flushes = {
                 let output = captured.lock().unwrap();
                 assert_eq!(output.bytes, "你".as_bytes());
                 assert!(output.flushes > 0);
                 output.flushes
             };
-            tracing::info!(target: "chat_stream", "好 \"Rust\"\n");
+            tracing::info!(target: "responses_stream", "好 \"Rust\"\n");
             let output = captured.lock().unwrap();
             assert_eq!(output.bytes, "你好 \"Rust\"\n".as_bytes());
             assert!(output.flushes > first_flushes);

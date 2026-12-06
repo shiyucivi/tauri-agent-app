@@ -1,14 +1,12 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
-import type { ModelConfig } from "../utils/model-settings";
-import { SYSTEM_PROMPT } from "../constants/system-prompt.ts";
 
-type ChatStreamEvent =
+type ResponseStreamEvent =
   | { type: "delta"; content: string }
   | { type: "done" }
   | { type: "error"; message: string };
 
-export function streamChat(
-  config: Pick<ModelConfig, "baseUrl" | "apiKey" | "model">,
+export function streamResponse(
+  model: string,
   message: string,
   onChunk: (content: string) => void,
 ): Promise<void> {
@@ -19,7 +17,7 @@ export function streamChat(
       settled = true;
       reject(error);
     };
-    const onEvent = new Channel<ChatStreamEvent>((event) => {
+    const onEvent = new Channel<ResponseStreamEvent>((event) => {
       if (settled) return;
       switch (event.type) {
         case "delta":
@@ -39,8 +37,8 @@ export function streamChat(
       }
     });
     // Channel delivery may finish after the invoke promise resolves.
-    void invoke<void>("chat_stream", {
-      config: { ...config, systemPrompt: SYSTEM_PROMPT },
+    void invoke<void>("response_stream", {
+      model,
       message,
       onEvent,
     }).catch(fail);

@@ -2,10 +2,7 @@ import assert from "node:assert/strict";
 import { webcrypto } from "node:crypto";
 import { afterEach, beforeEach, test } from "node:test";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
-import { streamChat } from "../src/api/chat-stream.ts";
-import { SYSTEM_PROMPT } from "../src/constants/system-prompt.ts";
-
-const config = { baseUrl: "https://api.example.com/v1", model: "test-model", apiKey: "test-key" };
+import { streamResponse } from "../src/api/response-stream.ts";
 
 beforeEach(() => { globalThis.window = { crypto: webcrypto }; });
 afterEach(() => { clearMocks(); delete globalThis.window; });
@@ -21,13 +18,14 @@ function close(channel, index) {
 test("delivers fragments in channel order and finishes after all fragments", async () => {
   let channel;
   mockIPC((command, args) => {
-    assert.equal(command, "chat_stream");
-    assert.deepEqual(args.config, { ...config, systemPrompt: SYSTEM_PROMPT });
+    assert.equal(command, "response_stream");
+    assert.deepEqual(Object.keys(args).sort(), ["message", "model", "onEvent"]);
     assert.equal(args.message, "你好");
+    assert.equal(args.model, "qwen3.8-max");
     channel = args.onEvent;
   });
   const chunks = [];
-  const result = streamChat(config, "你好", (chunk) => chunks.push(chunk));
+  const result = streamResponse("qwen3.8-max", "你好", (chunk) => chunks.push(chunk));
   send(channel, 1, { type: "delta", content: "好" });
   assert.deepEqual(chunks, []);
   send(channel, 0, { type: "delta", content: "你" });
@@ -43,7 +41,7 @@ test("waits for channel completion even if invoke resolves first", async () => {
   mockIPC((_, args) => { channel = args.onEvent; });
   let finished = false;
   let text = "";
-  const result = streamChat(config, "你好", (chunk) => { text += chunk; })
+  const result = streamResponse("qwen3.8-flash", "你好", (chunk) => { text += chunk; })
     .then(() => { finished = true; });
   await Promise.resolve();
   await Promise.resolve();
@@ -60,7 +58,7 @@ test("reports a stream error while preserving received fragments and ignoring la
   let channel;
   mockIPC((_, args) => { channel = args.onEvent; });
   const chunks = [];
-  const result = streamChat(config, "你好", (chunk) => chunks.push(chunk));
+  const result = streamResponse("qwen3.8-flash", "你好", (chunk) => chunks.push(chunk));
   const rejected = assert.rejects(result, (error) => error === "连接中断");
   send(channel, 0, { type: "delta", content: "部分回复" });
   send(channel, 1, { type: "error", message: "连接中断" });
@@ -72,5 +70,5 @@ test("reports a stream error while preserving received fragments and ignoring la
 
 test("reports transport failures without waiting for a channel event", async () => {
   mockIPC(() => { throw "command unavailable"; });
-  await assert.rejects(streamChat(config, "你好", () => {}), (error) => error === "command unavailable");
+  await assert.rejects(streamResponse("qwen3.8-flash", "你好", () => {}), (error) => error === "command unavailable");
 });

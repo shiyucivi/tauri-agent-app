@@ -1,3 +1,5 @@
+use async_openai::{Client, config::OpenAIConfig};
+
 use crate::{
     api_config::ApiConfig,
     gaia::{
@@ -47,10 +49,15 @@ fn is_correct(prediction: &str, answer: &str) -> bool {
 
 /// Evaluate one question without exposing its reference answer to the solver.
 /// API and parsing failures are recorded so a benchmark can continue.
-pub async fn evaluate_single_gaia(config: ApiConfig, problem: GaiaRow) -> GaiaEvalResult {
+pub async fn evaluate_single_gaia(
+    client: &Client<OpenAIConfig>,
+    config: &ApiConfig,
+    model: &str,
+    problem: GaiaRow,
+) -> GaiaEvalResult {
     let mut result = GaiaEvalResult {
         task_id: problem.task_id,
-        model: config.model.trim().to_owned(),
+        model: model.trim().to_owned(),
         correct: false,
         is_solvable: None,
         prediction: None,
@@ -59,7 +66,7 @@ pub async fn evaluate_single_gaia(config: ApiConfig, problem: GaiaRow) -> GaiaEv
         error: None,
     };
 
-    match solve_problem(config, GAIA_PROMPT, &problem.question).await {
+    match solve_problem(client, config, model, GAIA_PROMPT, &problem.question).await {
         Ok(output) => {
             result.correct = output.is_solvable && is_correct(&output.final_answer, &result.answer);
             result.is_solvable = Some(output.is_solvable);

@@ -1,18 +1,19 @@
 <script setup lang="ts">
-import { nextTick, onActivated, onBeforeUnmount, ref } from "vue";
+import { nextTick, onBeforeUnmount, ref } from "vue";
 import UAvatar from "@nuxt/ui/components/Avatar.vue";
 import UButton from "@nuxt/ui/components/Button.vue";
 import UChatPrompt from "@nuxt/ui/components/ChatPrompt.vue";
 import UDropdownMenu from "@nuxt/ui/components/DropdownMenu.vue";
+import USelect from "@nuxt/ui/components/Select.vue";
 import type { DropdownMenuItem } from "@nuxt/ui";
-import ModelSelector from "../components/chat/ModelSelector.vue";
-import { streamChat } from "../api/chat-stream";
-import { signOut } from "../state/auth";
-import { useWorkspace } from "../state/workspace";
+import { streamResponse } from "../api/response-stream";
+import { currentUser, signOut } from "../state/auth";
 
 defineOptions({ name: "Home" });
-const { user, client: modelConfigs, settings, modelsLoading, modelsError, storageError, selectModel, loadModels } = useWorkspace();
+const user = currentUser.value!;
 
+const models = ["qwen3.8-flash", "qwen3.8-max"];
+const selectedModel = ref(models[0]!);
 const messages = ref<{ role: "user" | "assistant"; content: string }[]>([]);
 const draft = ref("");
 const messageList = ref<HTMLElement | null>(null);
@@ -23,25 +24,15 @@ const isSending = ref(false);
 const isStreaming = ref(false);
 let conversationGeneration = 0;
 onBeforeUnmount(() => { ++conversationGeneration; });
-onActivated(async () => {
-  await scrollMessages();
-  messageInput.value?.textareaRef?.focus();
-});
 const userMenuItems: DropdownMenuItem[] = [
-  { label: "用户设置", type: "label" },
-  { label: "设置", icon: "i-lucide-settings", to: { name: "settings" }, onSelect: () => { userMenuOpen.value = false; } },
   { label: "退出登录", icon: "i-lucide-log-out", onSelect: () => { userMenuOpen.value = false; void signOut(); } },
 ];
 
 async function sendMessage() {
   const text = draft.value.trim();
-  if (!text || isSending.value || modelsLoading.value || modelsError.value) return;
+  if (!text || isSending.value || !currentUser.value) return;
+  const model = selectedModel.value;
   const generation = conversationGeneration;
-  const model = settings.value.models.find((item) => item.id === settings.value.selectedModelId);
-  if (!model) {
-    chatError.value = "请先在用户设置中配置并选择模型。";
-    return;
-  }
   isSending.value = true;
   isStreaming.value = false;
   chatError.value = "";
@@ -52,10 +43,9 @@ async function sendMessage() {
   await scrollMessages();
 
   try {
-    const config = await modelConfigs.get(model.id);
     if (generation !== conversationGeneration) return;
-    await streamChat(
-      { baseUrl: config.baseUrl, apiKey: config.apiKey, model: config.model },
+    await streamResponse(
+      model,
       text,
       (content) => {
         if (generation !== conversationGeneration) return;
@@ -69,7 +59,7 @@ async function sendMessage() {
     if (!reply.content.trim()) messages.value.splice(replyIndex, 1);
     chatError.value = typeof error === "string"
       ? error
-      : error instanceof Error ? error.message : "模型调用失败，请在 Tauri 桌面应用中检查配置后重试。";
+      : error instanceof Error ? error.message : "模型调用失败，请在 Tauri 桌面应用中重试。";
   } finally {
     if (generation !== conversationGeneration) return;
     isSending.value = false;
@@ -104,7 +94,7 @@ async function scrollMessages() {
             :ui="{ content: 'w-48' }"
           >
             <UButton
-              aria-label="用户设置"
+              aria-label="用户菜单"
               color="neutral"
               variant="ghost"
               trailing-icon="i-lucide-chevrons-up-down"
@@ -149,7 +139,7 @@ async function scrollMessages() {
           id="message-input"
           ref="messageInput"
           v-model="draft"
-          :autofocus="false"
+          :autofocus="true"
           :autoresize="false"
           :rows="2"
           :status="isSending ? (isStreaming ? 'streaming' : 'submitted') : 'ready'"
@@ -157,34 +147,35 @@ async function scrollMessages() {
           placeholder="输入消息…"
           color="neutral"
           class="shrink-0 rounded-2xl p-3"
-          :ui="{ footer: 'justify-between', base: 'resize-none text-sm leading-6' }"
+          :ui="{ footer: 'justify-between gap-2', base: 'resize-none text-sm leading-6' }"
           @submit="sendMessage"
         >
           <template #footer>
-            <ModelSelector
-              :models="settings.models"
-              :selected-model-id="settings.selectedModelId"
-              @select="selectModel"
+            <USelect
+              v-model="selectedModel"
+              :items="models"
+              :disabled="isSending"
+              :content="{ side: 'top', align: 'start', sideOffset: 8 }"
+              aria-label="选择模型"
+              color="neutral"
+              variant="soft"
+              size="sm"
+              class="min-w-0 max-w-[65%]"
             />
             <UButton
               id="send-button"
               type="submit"
               color="neutral"
               icon="i-lucide-arrow-up"
+              class="shrink-0"
               :loading="isSending"
-              :disabled="isSending || modelsLoading || !!modelsError || !draft.trim()"
+              :disabled="isSending || !draft.trim()"
             >
               {{ isSending ? "发送中…" : "发送" }}
             </UButton>
           </template>
         </UChatPrompt>
         <p v-if="chatError" class="mt-2 text-xs leading-5 text-error" role="alert">{{ chatError }}</p>
-        <p v-if="modelsLoading" class="mt-2 text-xs leading-5 text-muted" role="status">正在加载模型配置…</p>
-        <div v-else-if="modelsError" class="mt-2 flex items-center gap-2">
-          <p class="text-xs leading-5 text-error" role="alert">{{ modelsError }}</p>
-          <UButton color="neutral" variant="link" size="xs" @click="loadModels">重试</UButton>
-        </div>
-        <p v-if="storageError" class="mt-2 text-xs leading-5 text-error" role="alert">{{ storageError }}</p>
       </main>
     </div>
   </div>

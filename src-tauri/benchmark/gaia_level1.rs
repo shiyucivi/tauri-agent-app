@@ -1,6 +1,7 @@
 use std::{env, io::Write, path::Path};
 
 use anyhow::{Context, Result, bail, ensure};
+use async_openai::{Client, config::OpenAIConfig};
 use tauri_agent_app_lib::{
     api_config::ApiConfig,
     gaia::{dataset::load_gaia_level1, evaluate::evaluate_single_gaia},
@@ -16,11 +17,13 @@ fn main() -> Result<()> {
         base_url: env::var("OPENAI_BASE_URL")
             .unwrap_or_else(|_| "https://api.openai.com/v1".into()),
         api_key: env::var("OPENAI_API_KEY").unwrap_or_default(),
-        model: env::var("OPENAI_MODEL")
-            .context("Set OPENAI_MODEL in the environment or src-tauri/.env.")?,
         system_prompt: String::new(),
     };
-    config.to_openai_config().map_err(anyhow::Error::msg)?;
+    let model = env::var("OPENAI_MODEL")
+        .context("Set OPENAI_MODEL in the environment or src-tauri/.env.")?;
+    let model = model.trim();
+    ensure!(!model.is_empty(), "Model ID must not be empty.");
+    let client = config.create_client().map_err(anyhow::Error::msg)?;
 
     let mut limit = None;
     let mut args = env::args().skip(1);
@@ -40,10 +43,15 @@ fn main() -> Result<()> {
         }
     }
 
-    tokio::runtime::Runtime::new()?.block_on(run(config, limit))
+    tokio::runtime::Runtime::new()?.block_on(run(&client, &config, model, limit))
 }
 
-async fn run(config: ApiConfig, limit: Option<usize>) -> Result<()> {
+async fn run(
+    client: &Client<OpenAIConfig>,
+    config: &ApiConfig,
+    model: &str,
+    limit: Option<usize>,
+) -> Result<()> {
     let mut problems = load_gaia_level1().await?;
     if let Some(limit) = limit {
         problems.truncate(limit);
@@ -56,14 +64,10 @@ async fn run(config: ApiConfig, limit: Option<usize>) -> Result<()> {
     let mut errors = 0;
     let stdout = std::io::stdout();
     let mut output = stdout.lock();
-    writeln!(
-        output,
-        "GAIA Level 1 | Model: {} | Questions: {total}",
-        config.model.trim()
-    )?;
+    writeln!(output, "GAIA Level 1 | Model: {model} | Questions: {total}")?;
     output.flush()?;
     for (index, problem) in problems.into_iter().enumerate() {
-        let result = evaluate_single_gaia(config.clone(), problem).await;
+        let result = evaluate_single_gaia(client, config, model, problem).await;
         correct += usize::from(result.correct);
         unsolvable += usize::from(result.is_solvable == Some(false));
         errors += usize::from(result.error.is_some());

@@ -2,24 +2,25 @@ mod common;
 
 use anyhow::Result;
 use futures::StreamExt;
-use tauri_agent_app_lib::llm::stream::chat_stream;
+use tauri_agent_app_lib::llm::responses_stream::stream_response;
 
 #[tokio::main]
 async fn main() -> Result<()> {
     common::init_tracing()?;
-    let config = common::config_from_env()?;
+    let (config, model) = common::config_from_env()?;
+    let client = config.create_client().map_err(anyhow::Error::msg)?;
     let message = common::message_from_args("Briefly explain ownership in Rust");
-    let stream = chat_stream(config, &message).await?;
+    let stream = stream_response(&client, &config, &model, &message).await?;
     futures::pin_mut!(stream);
 
     let result: Result<()> = async {
         while let Some(chunk) = stream.next().await {
             let text = chunk?;
-            tracing::info!(target: "chat_stream", "{text}");
+            tracing::info!(target: "responses_stream", "{text}");
         }
         Ok(())
     }
     .await;
-    tracing::info!(target: "chat_stream", "\n");
+    tracing::info!(target: "responses_stream", "\n");
     result
 }

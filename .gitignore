@@ -18,6 +18,7 @@ pnpm-lock.yaml
 .env
 .env.*
 !.env.example
+/src-tauri/src/model_constants.local.rs
 
 # Browser verification artifacts
 .playwright-cli/
