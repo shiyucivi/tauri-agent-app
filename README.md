@@ -76,15 +76,17 @@ npm run tauri dev
 
 - Rust 入口创建 `Client<OpenAIConfig>`，`llm` 的调用函数接收 `&Client<OpenAIConfig>` 和 `&ApiConfig`。Tauri 应用内的 `response_text` 和 `response_stream` 命令共用一个客户端，命令行示例和 GAIA 各自在一次运行中复用客户端。
 - `llm::responses::response_text` 返回文本。`response_with_history` 接收有序的 `Vec<InputItem>`，返回完整 `Response`。多轮调用可通过 `history.extend(response.output.into_iter().map(InputItem::from))` 追加模型输出。
+- `llm::responses::response_with_web_search` 在非流式 Responses 请求中启用服务端 `web_search`，返回完整 `Response`，其中包含模型实际发起的搜索及服务端提供的来源。
 - `llm::responses::response_with_tools` 执行计算器，并按 `call_id` 回传 `function_call_output`。`llm::responses_structured::response_structured` 通过 `text.format` 指定 JSON Schema，返回 `ActionPlan`。GAIA 使用同样的 Responses 请求格式。
 - `llm::responses_stream::stream_response` 读取文字分片和完成事件。Tauri 将它们转换成 `delta`、`done` 或 `error` 通道消息，120 秒超时覆盖请求建立和整个响应流。
-- 请求使用 `{base_url}/responses`、`store: false`。桌面 App 的提示词由 Rust 作为 `instructions` 发送。SDK 解析允许千问响应中的空 `tool_usage: {}`。
+- 请求使用 `{base_url}/responses`、`store: false`。桌面 App 的提示词由 Rust 作为 `instructions` 发送。SDK 兼容千问返回的空工具用量和仅含搜索计数的工具用量。
 
 ## Rust 示例
 
 `src-tauri/examples/` 中的示例直接调用 Rust 函数，无需启动 Tauri 窗口：
 
 - `responses_text.rs`：调用 `response_text`，打印模型返回的原始文字。
+- `responses_web_search.rs` 演示联网查询 Rust 最新稳定版，打印回答及服务端返回的搜索来源（如有）。使用支持联网搜索的模型，例如 `qwen3.8-max` 或 `qwen3.8-flash`。模型会自行决定是否发起搜索。详见[百炼联网搜索文档](https://help.aliyun.com/zh/model-studio/web-search/)。
 - `responses_with_tools.rs` 演示计算器工具调用。
 - `responses_history.rs`：调用 `response_with_history` 连续对话两轮，使用 `InputItem::from` 将第一轮完整输出加入历史，再发送追问。运行：`cargo run --manifest-path src-tauri/Cargo.toml --example responses_history`。
 - `responses_structured.rs`：调用 `response_structured`，将 `ActionPlan` 打印为格式化 JSON；模型需支持 JSON Schema 结构化输出。
@@ -109,6 +111,7 @@ OPENAI_API_KEY=your-api-key
 
 ```powershell
 cargo run --manifest-path src-tauri/Cargo.toml --example responses_text
+cargo run --manifest-path src-tauri/Cargo.toml --example responses_web_search
 cargo run --manifest-path src-tauri/Cargo.toml --example responses_structured
 cargo run --manifest-path src-tauri/Cargo.toml --example responses_stream
 ```

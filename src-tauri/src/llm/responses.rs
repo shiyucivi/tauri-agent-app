@@ -67,6 +67,29 @@ pub async fn response_text(
     Ok(content)
 }
 
+/// Enables server-side web search and returns the response with any search calls and sources.
+pub async fn response_with_web_search(
+    client: &Client<OpenAIConfig>,
+    config: &ApiConfig,
+    model: &str,
+    message: &str,
+) -> Result<Response> {
+    let text = message.trim();
+    ensure!(!text.is_empty(), "Message must not be empty.");
+    let request = config
+        .response_request(model, text)?
+        .stream(false)
+        .tools(vec![Tool::WebSearch(Default::default())])
+        .build()
+        .context("Failed to build the model request.")?;
+
+    tracing::info!("Starting response with web search enabled");
+    let response = create_response(client, request).await?;
+    ensure_completed(&response)?;
+    tracing::info!("Response with web search enabled finished");
+    Ok(response)
+}
+
 pub(crate) async fn create_response(
     client: &Client<OpenAIConfig>,
     request: CreateResponse,

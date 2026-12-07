@@ -1,9 +1,11 @@
-use async_openai::types::responses::InputItem;
+use async_openai::types::responses::{InputItem, OutputItem, WebSearchToolCallAction};
 use serde_json::{Value, json};
 use tauri_agent_app_lib::{
     api_config::ApiConfig,
     llm::{
-        responses::{response_text, response_with_history, response_with_tools},
+        responses::{
+            response_text, response_with_history, response_with_tools, response_with_web_search,
+        },
         responses_structured::response_structured,
     },
     tools::builtin_tools,
@@ -344,6 +346,47 @@ async fn sdk_sends_one_non_streaming_user_message_and_returns_text() {
     assert!(request.get("instructions").is_none());
     assert!(request.get("text").is_none());
     assert_eq!(request["input"], "你好");
+    assert_eq!(request["store"], false);
+}
+
+#[tokio::test]
+async fn web_search_enables_the_hosted_tool_and_preserves_qwen_search_metadata() {
+    let source_url = "https://example.com/release";
+    let mut body = response(json!("最新稳定版已发布。"));
+    body["tools"] = json!([{"type": "web_search"}]);
+    body["tool_usage"] = json!({"web_search": {"num_requests": 1}});
+    body["output"].as_array_mut().unwrap().insert(
+        0,
+        json!({
+            "type": "web_search_call", "id": "ws-test", "status": "completed",
+            "action": {
+                "type": "search", "query": "最新稳定版",
+                "sources": [{"type": "url", "url": source_url}]
+            }
+        }),
+    );
+    let (base_url, server) = mock_api("200 OK", body).await;
+    let api = config(base_url);
+    let client = api.create_client().unwrap();
+    let reply = response_with_web_search(&client, &api, TEST_MODEL, " 请搜索最新稳定版 ")
+        .await
+        .unwrap();
+    assert_eq!(reply.output_text().as_deref(), Some("最新稳定版已发布。"));
+    assert_eq!(reply.tool_usage.unwrap().web_search.num_requests, 1);
+    let OutputItem::WebSearchCall(call) = &reply.output[0] else {
+        panic!("expected a web search call");
+    };
+    let Some(WebSearchToolCallAction::Search(action)) = &call.action else {
+        panic!("expected a search action");
+    };
+    assert_eq!(action.sources.as_ref().unwrap()[0].url, source_url);
+
+    let (headers, request) = server.await.unwrap();
+    assert!(headers.starts_with("POST /v1/responses HTTP/1.1\r\n"));
+    assert_eq!(request["model"], "test-model");
+    assert_eq!(request["input"], "请搜索最新稳定版");
+    assert_eq!(request["tools"], json!([{"type": "web_search"}]));
+    assert_eq!(request["stream"], false);
     assert_eq!(request["store"], false);
 }
 

@@ -1,4 +1,4 @@
-use async_openai::error::OpenAIError;
+use async_openai::{error::OpenAIError, types::responses::ImageGenToolUsage};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
@@ -9,19 +9,28 @@ pub mod semaphore;
 
 fn deserialize<T: DeserializeOwned>(mut value: Value) -> Result<T, OpenAIError> {
     if let Some(response) = value.get_mut("response") {
-        remove_empty_tool_usage(response);
+        normalize_tool_usage(response);
     } else {
-        remove_empty_tool_usage(&mut value);
+        normalize_tool_usage(&mut value);
     }
     serde_json::from_value(value)
         .map_err(|error| OpenAIError::JSONDeserialize(error, String::new()))
 }
 
-fn remove_empty_tool_usage(value: &mut Value) {
-    if let Some(response) = value.as_object_mut() {
-        // Qwen sends {}, but async-openai 0.43 requires image_gen and web_search here.
-        if matches!(response.get("tool_usage"), Some(Value::Object(usage)) if usage.is_empty()) {
-            response.remove("tool_usage");
-        }
+fn normalize_tool_usage(value: &mut Value) {
+    let Some(usage) = value.get_mut("tool_usage") else {
+        return;
+    };
+    let Value::Object(counts) = usage else {
+        return;
+    };
+    // Qwen only reports tools that ran. async-openai 0.43 requires both tool counters.
+    if counts.is_empty() {
+        *usage = Value::Null;
+    } else if counts.contains_key("web_search") && !counts.contains_key("image_gen") {
+        counts.insert(
+            "image_gen".into(),
+            serde_json::json!(ImageGenToolUsage::default()),
+        );
     }
 }
