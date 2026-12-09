@@ -5,6 +5,7 @@ use serde_json::Value;
 pub mod responses;
 pub mod responses_stream;
 pub mod responses_structured;
+pub mod responses_react;
 pub mod semaphore;
 
 fn deserialize<T: DeserializeOwned>(mut value: Value) -> Result<T, OpenAIError> {
