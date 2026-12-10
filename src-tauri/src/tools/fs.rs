@@ -3,8 +3,8 @@ use super::tool::ResponsesTool;
 use schemars::{JsonSchema, schema_for};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-use tokio::fs::{File};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::fs::File;
+use tokio::io::AsyncReadExt;
 
 pub struct TextReaderTool;
 
@@ -53,7 +53,7 @@ impl ResponsesTool for TextWriterTool {
         "text_writer"
     }
     fn description(&self) ->  &str {
-        "Writer text to text file by path"
+        "Write text to a file, replacing any existing content"
     }
     fn parameters(&self) -> serde_json::Value {
         serde_json::to_value(schema_for!(TextWriterArgs))
@@ -63,10 +63,8 @@ impl ResponsesTool for TextWriterTool {
     async fn execute(&self, args_json: &str) -> anyhow::Result<ToolResult> {
         let args: TextWriterArgs = serde_json::from_str(args_json)?;
         let path = PathBuf::from(args.path);
-        let mut file = File::open(&path).await?;
-        let text: String = args.content;
-        
-        file.write_all(text.as_bytes()).await?;
+        let text = args.content;
+        tokio::fs::write(&path, &text).await?;
         let result = serde_json::json!({
             "path": path.to_string_lossy().into_owned(),
             "context": text
