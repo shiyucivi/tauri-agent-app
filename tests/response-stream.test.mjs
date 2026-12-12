@@ -32,7 +32,7 @@ test("delivers fragments in channel order and finishes after all fragments", asy
   assert.deepEqual(chunks, ["你", "好"]);
   send(channel, 2, { type: "done" });
   close(channel, 3);
-  await result;
+  assert.equal(await result, "done");
   assert.equal(window.__TAURI_INTERNALS__.callbacks.size, 0);
 });
 
@@ -71,4 +71,36 @@ test("reports a stream error while preserving received fragments and ignoring la
 test("reports transport failures without waiting for a channel event", async () => {
   mockIPC(() => { throw "command unavailable"; });
   await assert.rejects(streamResponse("qwen3.8-flash", "你好", () => {}), (error) => error === "command unavailable");
+});
+
+test("waits for registration before cancelling and ignores fragments received after abort", async () => {
+  const controller = new AbortController();
+  const cancellations = [];
+  const chunks = [];
+  let channel;
+  mockIPC((command, args) => {
+    if (command === "response_stream") channel = args.onEvent;
+    else if (command === "cancel_response_stream") cancellations.push(args.channelId);
+    else assert.fail(`Unexpected IPC command: ${command}`);
+  });
+
+  let finished = false;
+  const result = streamResponse("qwen3.8-flash", "你好", (chunk) => chunks.push(chunk), controller.signal)
+    .then((outcome) => {
+      finished = true;
+      return outcome;
+    });
+  controller.abort();
+  assert.deepEqual(cancellations, []);
+
+  send(channel, 0, { type: "started" });
+  assert.deepEqual(cancellations, [channel.id]);
+  await Promise.resolve();
+  assert.equal(finished, false);
+  send(channel, 1, { type: "delta", content: "迟到的内容" });
+  send(channel, 2, { type: "cancelled" });
+  close(channel, 3);
+  assert.equal(await result, "cancelled");
+  assert.deepEqual(chunks, []);
+  assert.equal(window.__TAURI_INTERNALS__.callbacks.size, 0);
 });

@@ -1,16 +1,21 @@
+use std::collections::{HashMap, hash_map::Entry};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use anyhow::{Context, ensure};
 use async_openai::{Client, config::OpenAIConfig, error::OpenAIError};
 use futures::StreamExt;
 use serde::Serialize;
-use tauri::State;
 use tauri::ipc::{Channel, InvokeError};
+use tauri::{State, Webview};
+use tokio_util::sync::CancellationToken;
 
 use crate::{api_config::ApiConfig, llm};
+use llm::responses_stream::ResponseStreamCancelled;
 
 pub(crate) struct ModelState {
     endpoint: Result<ModelEndpoint, String>,
+    active_streams: Mutex<HashMap<(String, u32), CancellationToken>>,
 }
 
 struct ModelEndpoint {
@@ -26,7 +31,10 @@ impl ModelState {
             .map_err(|error| {
                 format!("请检查 src-tauri/src/model_constants.local.rs 中的模型配置。{error}")
             });
-        Self { endpoint }
+        Self {
+            endpoint,
+            active_streams: Mutex::default(),
+        }
     }
 
     fn endpoint(&self) -> Result<&ModelEndpoint, InvokeError> {
@@ -34,13 +42,22 @@ impl ModelState {
             .as_ref()
             .map_err(|error| InvokeError::from(error.clone()))
     }
+
+    fn register_stream(&self, id: (String, u32)) -> Result<CancellationToken, InvokeError> {
+        match self.active_streams.lock().unwrap().entry(id) {
+            Entry::Vacant(entry) => Ok(entry.insert(CancellationToken::new()).clone()),
+            Entry::Occupied(_) => Err(InvokeError::from("The response channel is already in use.")),
+        }
+    }
 }
 
 #[derive(Clone, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub(crate) enum ResponseStreamEvent {
+    Started,
     Delta { content: String },
     Done,
+    Cancelled,
     Error { message: String },
 }
 
@@ -60,20 +77,45 @@ pub(crate) async fn response_text(
 #[tauri::command]
 pub(crate) async fn response_stream(
     state: State<'_, ModelState>,
+    webview: Webview,
     model: String,
     message: String,
     on_event: Channel<ResponseStreamEvent>,
 ) -> Result<(), InvokeError> {
     validate_desktop_model(&model)?;
     let endpoint = state.endpoint()?;
-    send_response_stream(
-        &endpoint.client,
-        &endpoint.config,
-        &model,
-        &message,
-        on_event,
-    )
-    .await
+    let id = (webview.label().to_owned(), on_event.id());
+    let cancellation = state.register_stream(id.clone())?;
+    let result = match on_event.send(ResponseStreamEvent::Started) {
+        Ok(()) => {
+            send_response_stream(
+                &endpoint.client,
+                &endpoint.config,
+                &model,
+                &message,
+                on_event,
+                cancellation,
+            )
+            .await
+        }
+        Err(_) => Err(InvokeError::from(
+            "Failed to send the model response to the UI.",
+        )),
+    };
+    state.active_streams.lock().unwrap().remove(&id);
+    result
+}
+
+#[tauri::command]
+pub(crate) fn cancel_response_stream(
+    state: State<'_, ModelState>,
+    webview: Webview,
+    channel_id: u32,
+) {
+    let id = (webview.label().to_owned(), channel_id);
+    if let Some(token) = state.active_streams.lock().unwrap().get(&id) {
+        token.cancel();
+    }
 }
 
 fn validate_desktop_model(model: &str) -> Result<(), InvokeError> {
@@ -89,9 +131,12 @@ async fn send_response_stream(
     model: &str,
     message: &str,
     on_event: Channel<ResponseStreamEvent>,
+    cancellation: CancellationToken,
 ) -> Result<(), InvokeError> {
     let result = tokio::time::timeout(Duration::from_secs(120), async {
-        let stream = llm::responses_stream::stream_response(client, config, model, message).await?;
+        let stream =
+            llm::responses_stream::response_stream(client, config, model, message, cancellation)
+                .await?;
         futures::pin_mut!(stream);
         let mut has_text = false;
         while let Some(chunk) = stream.next().await {
@@ -113,6 +158,7 @@ async fn send_response_stream(
 
     let event = match result {
         Ok(()) => ResponseStreamEvent::Done,
+        Err(error) if error.is::<ResponseStreamCancelled>() => ResponseStreamEvent::Cancelled,
         Err(error) => {
             let message = public_error(&error);
             tracing::warn!("{message}");

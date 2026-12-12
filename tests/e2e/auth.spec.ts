@@ -71,10 +71,10 @@ test("legacy settings links reach the protected chat and reload requires login",
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
 
-test("chat sends the selected model to Tauri and preserves partial replies", async ({ page }) => {
-  const requests = await mockServer(page);
+async function mockTauriResponses(page: Page) {
   await page.addInitScript(() => {
     const callbacks = new Map<number, (value: unknown) => void>();
+    const pending = new Map<number, number>();
     let sequence = 0;
     const scope = window as unknown as { __TAURI_INTERNALS__: unknown; responseInvocations: unknown[] };
     scope.responseInvocations = [];
@@ -85,19 +85,43 @@ test("chat sends the selected model to Tauri and preserves partial replies", asy
         return id;
       },
       unregisterCallback(id: number) { callbacks.delete(id); },
-      async invoke(command: string, args: { model: string; message: string; onEvent: { id: number } }) {
+      async invoke(command: string, args: { model: string; message: string; onEvent: { id: number }; channelId: number }) {
+        if (command === "cancel_response_stream") {
+          const index = pending.get(args.channelId);
+          const callback = callbacks.get(args.channelId);
+          if (index === undefined || !callback) throw new Error("Invalid cancellation channel");
+          pending.delete(args.channelId);
+          callback({ index, message: { type: "delta", content: "迟到的分片" } });
+          callback({ index: index + 1, message: { type: "cancelled" } });
+          callback({ index: index + 2, end: true });
+          return;
+        }
         scope.responseInvocations.push({
           command, keys: Object.keys(args).sort(), model: args.model, message: args.message,
         });
         const callback = callbacks.get(args.onEvent.id)!;
-        callback({ index: 0, message: { type: "delta", content: "模拟回复" } });
-        callback({ index: 1, message: args.message === "会失败"
+        callback({ index: 0, message: { type: "started" } });
+        if (args.message === "等待首片") {
+          pending.set(args.onEvent.id, 1);
+          return;
+        }
+        callback({ index: 1, message: { type: "delta", content: "模拟回复" } });
+        if (args.message === "已收到分片") {
+          pending.set(args.onEvent.id, 2);
+          return;
+        }
+        callback({ index: 2, message: args.message === "会失败"
           ? { type: "error", message: "模型连接中断" }
           : { type: "done" } });
-        callback({ index: 2, end: true });
+        callback({ index: 3, end: true });
       },
     };
   });
+}
+
+test("chat sends the selected model to Tauri and preserves partial replies", async ({ page }) => {
+  const requests = await mockServer(page);
+  await mockTauriResponses(page);
   await page.goto("/");
   await signIn(page);
   const input = page.getByRole("textbox", { name: "消息", exact: true });
@@ -120,6 +144,40 @@ test("chat sends the selected model to Tauri and preserves partial replies", asy
     { command: "response_stream", keys: ["message", "model", "onEvent"], model: "qwen3.8-max", message: "会失败" },
   ]);
   expect(requests).toEqual(["/api/auth/login"]);
+});
+
+test("the send button stops generation and can send again", async ({ page }) => {
+  await mockServer(page);
+  await mockTauriResponses(page);
+  await page.goto("/");
+  await signIn(page);
+
+  const input = page.getByRole("textbox", { name: "消息", exact: true });
+  const button = page.locator("#send-button");
+  const replies = page.locator('[data-role="assistant"]');
+
+  await input.fill("等待首片");
+  await button.click();
+  await expect(button).toHaveText("停止");
+  await expect(replies.nth(0).locator("p")).toHaveText(["正在思考…"]);
+  await button.click();
+  await expect(button).toHaveText("发送");
+  await expect(replies.nth(0).locator("p")).toHaveText(["已停止输出"]);
+
+  await input.fill("已收到分片");
+  await button.click();
+  await expect(button).toHaveText("停止");
+  await expect(replies.nth(0).locator("p")).toHaveText(["已停止输出"]);
+  await expect(replies.nth(1).locator("p")).toHaveText(["模拟回复"]);
+  await input.fill("下一条");
+  await button.click();
+  await expect(button).toHaveText("发送");
+  await expect(replies.nth(1).locator("p")).toHaveText(["模拟回复", "已停止输出"]);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await expect(input).toHaveValue("下一条");
+
+  await button.click();
+  await expect(replies.nth(2).locator("p")).toHaveText(["模拟回复"]);
 });
 
 test("login redirect parameters cannot navigate to an external URL", async ({ page }) => {

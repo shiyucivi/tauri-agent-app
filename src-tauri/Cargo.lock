@@ -4271,6 +4271,7 @@ dependencies = [
  "tauri-build",
  "tokio",
  "tokio-stream",
+ "tokio-util",
  "tracing",
  "tracing-subscriber",
  "url",

@@ -1,9 +1,17 @@
+use futures::StreamExt;
 use serde_json::{Value, json};
-use tokio::task::JoinHandle;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpListener,
+    task::JoinHandle,
+    time::timeout,
+};
 
 use super::{
-    ApiConfig, ModelState, ResponseStreamEvent, send_response_stream, validate_desktop_model,
+    ApiConfig, CancellationToken, Duration, ModelState, ResponseStreamEvent, send_response_stream,
+    validate_desktop_model,
 };
+use crate::llm::responses_stream::{ResponseStreamCancelled, response_stream};
 
 #[path = "../../tests/support/responses.rs"]
 mod fixtures;
@@ -78,9 +86,16 @@ async fn streaming_command_forwards_each_fragment_and_then_done() {
     let mut api = config(base_url);
     api.system_prompt = "请用中文简洁回答。".into();
     let client = api.create_client().unwrap();
-    send_response_stream(&client, &api, "qwen3.8-max", " 测试 ", channel)
-        .await
-        .unwrap();
+    send_response_stream(
+        &client,
+        &api,
+        "qwen3.8-max",
+        " 测试 ",
+        channel,
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap();
     assert_eq!(
         events.try_iter().collect::<Vec<_>>(),
         vec![
@@ -108,9 +123,16 @@ async fn streaming_command_reports_safe_errors_after_partial_output() {
     let api = config(base_url);
     let client = api.create_client().unwrap();
     let (channel, events) = channel();
-    send_response_stream(&client, &api, "qwen3.8-flash", "测试", channel)
-        .await
-        .unwrap();
+    send_response_stream(
+        &client,
+        &api,
+        "qwen3.8-flash",
+        "测试",
+        channel,
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap();
     let events = events.try_iter().collect::<Vec<_>>();
     assert_eq!(events.len(), 2);
     assert_eq!(events[0], json!({ "type": "delta", "content": "部分回复" }));
@@ -137,9 +159,16 @@ async fn streaming_command_reports_authentication_failures_without_server_detail
     let api = config(base_url);
     let client = api.create_client().unwrap();
     let (channel, events) = channel();
-    send_response_stream(&client, &api, "qwen3.8-flash", "测试", channel)
-        .await
-        .unwrap();
+    send_response_stream(
+        &client,
+        &api,
+        "qwen3.8-flash",
+        "测试",
+        channel,
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap();
     let events = events.try_iter().collect::<Vec<_>>();
     assert_eq!(events.len(), 1);
     assert_eq!(events[0]["type"], "error");
@@ -154,9 +183,16 @@ async fn streaming_command_rejects_an_empty_reply() {
     let api = config(base_url);
     let client = api.create_client().unwrap();
     let (channel, events) = channel();
-    send_response_stream(&client, &api, "qwen3.8-flash", "测试", channel)
-        .await
-        .unwrap();
+    send_response_stream(
+        &client,
+        &api,
+        "qwen3.8-flash",
+        "测试",
+        channel,
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap();
     assert_eq!(
         events.try_iter().collect::<Vec<_>>(),
         vec![json!({ "type": "error", "message": "The model returned no text." }),]
@@ -183,9 +219,16 @@ async fn streaming_command_reports_terminal_failures_without_exposing_server_det
         let api = config(base_url);
         let client = api.create_client().unwrap();
         let (channel, events) = channel();
-        send_response_stream(&client, &api, "qwen3.8-flash", "测试", channel)
-            .await
-            .unwrap();
+        send_response_stream(
+            &client,
+            &api,
+            "qwen3.8-flash",
+            "测试",
+            channel,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
         let events = events.try_iter().collect::<Vec<_>>();
         assert_eq!(events.len(), 2);
         assert_eq!(events[0], json!({"type": "delta", "content": "部分回复"}));
@@ -207,9 +250,16 @@ async fn streaming_command_rejects_a_stream_that_ends_before_completion() {
     let api = config(base_url);
     let client = api.create_client().unwrap();
     let (channel, events) = channel();
-    send_response_stream(&client, &api, "qwen3.8-flash", "测试", channel)
-        .await
-        .unwrap();
+    send_response_stream(
+        &client,
+        &api,
+        "qwen3.8-flash",
+        "测试",
+        channel,
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap();
     let events = events.try_iter().collect::<Vec<_>>();
     assert_eq!(events.len(), 2);
     assert_eq!(events[0], json!({"type": "delta", "content": "部分回复"}));
@@ -221,6 +271,86 @@ async fn streaming_command_rejects_a_stream_that_ends_before_completion() {
             .contains("before completion")
     );
     server.await.unwrap();
+}
+
+#[tokio::test]
+async fn streaming_command_reports_cancellation_without_an_error() {
+    let api = config("http://127.0.0.1:1/v1".into());
+    let client = api.create_client().unwrap();
+    let (channel, events) = channel();
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    send_response_stream(&client, &api, "qwen3.8-flash", "测试", channel, cancel)
+        .await
+        .unwrap();
+    assert_eq!(
+        events.try_iter().collect::<Vec<_>>(),
+        vec![json!({ "type": "cancelled" })],
+    );
+}
+
+#[tokio::test]
+async fn response_stream_can_be_cancelled_while_waiting_for_response_headers() {
+    timeout(Duration::from_secs(5), async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let api = config(format!("http://{}/v1", listener.local_addr().unwrap()));
+        let client = api.create_client().unwrap();
+        let cancel = CancellationToken::new();
+        let request = response_stream(&client, &api, "qwen3.8-flash", "测试", cancel.clone());
+        let (result, ()) = tokio::join!(request, async {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request_byte = [0];
+            socket.read_exact(&mut request_byte).await.unwrap();
+            cancel.cancel();
+            socket.read_to_end(&mut Vec::new()).await.unwrap();
+        });
+        let error = result.err().expect("request should be cancelled");
+        assert!(error.is::<ResponseStreamCancelled>());
+    })
+    .await
+    .expect("the request should have closed after cancellation");
+}
+
+#[tokio::test]
+async fn response_stream_cancellation_closes_an_idle_upstream_after_partial_output() {
+    timeout(Duration::from_secs(5), async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let api = config(format!("http://{}/v1", listener.local_addr().unwrap()));
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request_byte = [0];
+            socket.read_exact(&mut request_byte).await.unwrap();
+            let body = format!("data: {}\n\n", chunk(json!("部分回复")));
+            // Advertise a longer body so the connection stays open after the first fragment.
+            let headers = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n",
+                body.len() + 100,
+            );
+            socket.write_all(headers.as_bytes()).await.unwrap();
+            socket.write_all(body.as_bytes()).await.unwrap();
+            socket.read_to_end(&mut Vec::new()).await.unwrap();
+        });
+
+        let client = api.create_client().unwrap();
+        let cancel = CancellationToken::new();
+        let stream = response_stream(&client, &api, "qwen3.8-flash", "测试", cancel.clone())
+            .await
+            .unwrap();
+        futures::pin_mut!(stream);
+        assert_eq!(stream.next().await.unwrap().unwrap(), "部分回复");
+
+        let (cancelled, ()) = tokio::join!(stream.next(), async { cancel.cancel() });
+        assert!(
+            cancelled
+                .unwrap()
+                .unwrap_err()
+                .is::<ResponseStreamCancelled>()
+        );
+        server.await.unwrap();
+        assert!(stream.next().await.is_none());
+    })
+    .await
+    .expect("the upstream stream should have closed after cancellation");
 }
 
 #[test]

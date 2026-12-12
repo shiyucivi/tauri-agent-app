@@ -22,7 +22,7 @@ tauri = { version = "2", features = [] }
 async-openai = { version = "0.43", default-features = false, features = ["responses", "byot", "native-tls"] }
 async-stream = "0.3"
 serde = { version = "1", features = ["derive"] }
-tokio = { version = "1", features = ["rt-multi-thread", "time"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2"
@@ -31,6 +31,7 @@ anyhow = "1.0.105"
 serde_json = "1"
 futures = "0.3.34"
 tokio-stream = "0.1.19"
+tokio-util = "0.7"
 backon = "1.6.0"
 reqwest = { version = "0.13.5", features = ["json"] }
 async-trait = "0.1.92"
@@ -38,7 +39,7 @@ async-trait = "0.1.92"
 [dev-dependencies]
 dotenvy = "0.15"
 serde_json = "1"
-tokio = { version = "1", features = ["macros", "net", "io-util"] }
+tokio = { version = "1", features = ["net", "io-util"] }
 
 [[bench]]
 name = "gaia_level1"

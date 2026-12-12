@@ -16,7 +16,8 @@ pub fn run() {
         ))
         .invoke_handler(tauri::generate_handler![
             commands::response_text,
-            commands::response_stream
+            commands::response_stream,
+            commands::cancel_response_stream
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

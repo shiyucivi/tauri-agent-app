@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef } from "vue";
 import UAvatar from "@nuxt/ui/components/Avatar.vue";
 import UButton from "@nuxt/ui/components/Button.vue";
 import UChatPrompt from "@nuxt/ui/components/ChatPrompt.vue";
@@ -14,16 +14,21 @@ const user = currentUser.value!;
 
 const models = ["qwen3.8-flash", "qwen3.8-max"];
 const selectedModel = ref(models[0]!);
-const messages = ref<{ role: "user" | "assistant"; content: string }[]>([]);
+const messages = ref<{ role: "user" | "assistant"; content: string; cancelled?: boolean }[]>([]);
 const draft = ref("");
 const messageList = ref<HTMLElement | null>(null);
 const messageInput = ref<{ textareaRef: HTMLTextAreaElement | null } | null>(null);
 const userMenuOpen = ref(false);
 const chatError = ref("");
-const isSending = ref(false);
+const activeResponse = shallowRef<AbortController | null>(null);
+const isSending = computed(() => activeResponse.value !== null);
 const isStreaming = ref(false);
-let conversationGeneration = 0;
-onBeforeUnmount(() => { ++conversationGeneration; });
+const isStopping = ref(false);
+onBeforeUnmount(() => {
+  const response = activeResponse.value;
+  activeResponse.value = null;
+  response?.abort();
+});
 const userMenuItems: DropdownMenuItem[] = [
   { label: "退出登录", icon: "i-lucide-log-out", onSelect: () => { userMenuOpen.value = false; void signOut(); } },
 ];
@@ -32,41 +37,55 @@ async function sendMessage() {
   const text = draft.value.trim();
   if (!text || isSending.value || !currentUser.value) return;
   const model = selectedModel.value;
-  const generation = conversationGeneration;
-  isSending.value = true;
-  isStreaming.value = false;
+  const response = new AbortController();
+  activeResponse.value = response;
   chatError.value = "";
   messages.value.push({ role: "user", content: text });
   const replyIndex = messages.value.push({ role: "assistant", content: "" }) - 1;
   const reply = messages.value[replyIndex]!;
   draft.value = "";
-  await scrollMessages();
+  void scrollMessages();
 
   try {
-    if (generation !== conversationGeneration) return;
-    await streamResponse(
+    const outcome = await streamResponse(
       model,
       text,
       (content) => {
-        if (generation !== conversationGeneration) return;
+        if (activeResponse.value !== response) return;
         reply.content += content;
         isStreaming.value = true;
         void scrollMessages();
       },
+      response.signal,
     );
+    if (activeResponse.value === response && outcome === "cancelled") {
+      reply.cancelled = true;
+    }
   } catch (error) {
-    if (generation !== conversationGeneration) return;
-    if (!reply.content.trim()) messages.value.splice(replyIndex, 1);
-    chatError.value = typeof error === "string"
-      ? error
-      : error instanceof Error ? error.message : "模型调用失败，请在 Tauri 桌面应用中重试。";
+    if (activeResponse.value === response) {
+      chatError.value = typeof error === "string"
+        ? error
+        : error instanceof Error ? error.message : "模型调用失败，请在 Tauri 桌面应用中重试。";
+    }
   } finally {
-    if (generation !== conversationGeneration) return;
-    isSending.value = false;
-    isStreaming.value = false;
-    await scrollMessages();
-    messageInput.value?.textareaRef?.focus();
+    if (activeResponse.value === response) {
+      if (!reply.cancelled && !reply.content.trim()) messages.value.splice(replyIndex, 1);
+      activeResponse.value = null;
+      isStreaming.value = false;
+      isStopping.value = false;
+      await scrollMessages();
+      if (!activeResponse.value) messageInput.value?.textareaRef?.focus();
+    }
   }
+}
+
+function stopResponse(event: MouseEvent) {
+  const response = activeResponse.value;
+  if (!response) return;
+  event.preventDefault();
+  if (response.signal.aborted) return;
+  isStopping.value = true;
+  response.abort();
 }
 
 async function scrollMessages() {
@@ -130,9 +149,11 @@ async function scrollMessages() {
               {{ message.role === "user" ? "你" : "AI" }}
             </div>
             <p
+              v-if="message.content || (isSending && message.role === 'assistant' && index === messages.length - 1)"
               class="text-sm leading-7 whitespace-pre-wrap wrap-anywhere"
               :class="{ 'rounded-2xl bg-elevated px-4 py-2.5': message.role === 'user' }"
-            >{{ message.content || (isSending && message.role === 'assistant' ? '正在思考…' : '') }}</p>
+            >{{ message.content || "正在思考…" }}</p>
+            <p v-if="message.cancelled" class="mt-1 text-xs text-muted">已停止输出</p>
           </article>
         </section>
         <UChatPrompt
@@ -164,14 +185,15 @@ async function scrollMessages() {
             />
             <UButton
               id="send-button"
-              type="submit"
+              :type="isSending ? 'button' : 'submit'"
               color="neutral"
-              icon="i-lucide-arrow-up"
+              :icon="isSending ? 'i-lucide-square' : 'i-lucide-arrow-up'"
               class="shrink-0"
-              :loading="isSending"
-              :disabled="isSending || !draft.trim()"
+              :loading="isStopping"
+              :disabled="isStopping || (!isSending && !draft.trim())"
+              @click="stopResponse"
             >
-              {{ isSending ? "发送中…" : "发送" }}
+              {{ isStopping ? "正在停止…" : isSending ? "停止" : "发送" }}
             </UButton>
           </template>
         </UChatPrompt>

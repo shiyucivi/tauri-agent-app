@@ -1,14 +1,31 @@
+use std::fmt;
+
 use crate::api_config::ApiConfig;
 use anyhow::{Context, Result, anyhow, ensure};
 use async_openai::{Client, config::OpenAIConfig, types::responses::ResponseStreamEvent};
 use backon::{ExponentialBuilder, Retryable};
 use futures::{Stream, StreamExt};
+use tokio_util::sync::CancellationToken;
 
-pub async fn stream_response(
+#[derive(Debug)]
+pub struct ResponseStreamCancelled;
+
+impl fmt::Display for ResponseStreamCancelled {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("Model response stream was cancelled.")
+    }
+}
+
+impl std::error::Error for ResponseStreamCancelled {}
+
+/// Pass a clone of the token and call `cancel()` on the original to stop the request.
+/// Cancellation returns [`ResponseStreamCancelled`] during setup or as the last stream item.
+pub async fn response_stream(
     client: &Client<OpenAIConfig>,
     config: &ApiConfig,
     model: &str,
     message: &str,
+    cancellation_token: CancellationToken,
 ) -> Result<impl Stream<Item = Result<String>>> {
     let text = message.trim();
     ensure!(!text.is_empty(), "Message must not be empty.");
@@ -20,13 +37,23 @@ pub async fn stream_response(
         .context("Failed to build the model request.")?;
 
     tracing::info!("Starting response stream");
-    let mut stream = client
-        .responses()
-        .create_stream_byot::<_, serde_json::Value>(request)
-        .await?;
+    let responses = client.responses();
+    let mut stream = tokio::select! {
+        biased;
+        _ = cancellation_token.cancelled() => return Err(ResponseStreamCancelled.into()),
+        result = responses.create_stream_byot::<_, serde_json::Value>(request) => result?,
+    };
 
     Ok(async_stream::stream! {
-        while let Some(event) = stream.next().await {
+        while let Some(event) = tokio::select! {
+            biased;
+            _ = cancellation_token.cancelled() => {
+                drop(stream);
+                yield Err(ResponseStreamCancelled.into());
+                return;
+            }
+            event = stream.next() => event,
+        } {
             match event.and_then(super::deserialize::<ResponseStreamEvent>) {
                 Ok(ResponseStreamEvent::ResponseOutputTextDelta(event)) => yield Ok(event.delta),
                 Ok(ResponseStreamEvent::ResponseCompleted(event)) => {
@@ -60,14 +87,14 @@ pub async fn stream_response(
     })
 }
 
-pub async fn stream_response_with_retry(
+pub async fn response_stream_with_retry(
     client: &Client<OpenAIConfig>,
     config: &ApiConfig,
     model: &str,
     message: &str,
 ) -> Result<String> {
     let op = || async {
-        let s = stream_response(client, config, model, message).await?;
+        let s = response_stream(client, config, model, message, CancellationToken::new()).await?;
         futures::pin_mut!(s);
         let mut output = String::new();
         while let Some(result) = s.next().await {

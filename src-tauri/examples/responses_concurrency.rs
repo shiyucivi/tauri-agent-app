@@ -2,7 +2,7 @@ mod common;
 
 use std::sync::Arc;
 
-use tauri_agent_app_lib::llm::{responses_stream::stream_response_with_retry, semaphore};
+use tauri_agent_app_lib::llm::{responses_stream::response_stream_with_retry, semaphore};
 use tokio::task::JoinSet;
 
 #[tokio::main]
@@ -25,7 +25,7 @@ async fn main() -> anyhow::Result<()> {
         let message = message.to_string();
         set.spawn(async move {
             let permit = semaphore::get_semaphore().acquire().await?;
-            let output = stream_response_with_retry(&client, &config, &model, &message).await?;
+            let output = response_stream_with_retry(&client, &config, &model, &message).await?;
             drop(permit);
             Ok::<(String, String), anyhow::Error>((message.to_owned(), output))
         });

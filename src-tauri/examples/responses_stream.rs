@@ -2,7 +2,8 @@ mod common;
 
 use anyhow::Result;
 use futures::StreamExt;
-use tauri_agent_app_lib::llm::responses_stream::stream_response;
+use tauri_agent_app_lib::llm::responses_stream::response_stream;
+use tokio_util::sync::CancellationToken;
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -10,7 +11,8 @@ async fn main() -> Result<()> {
     let (config, model) = common::config_from_env()?;
     let client = config.create_client().map_err(anyhow::Error::msg)?;
     let message = common::message_from_args("Briefly explain ownership in Rust");
-    let stream = stream_response(&client, &config, &model, &message).await?;
+    let stream =
+        response_stream(&client, &config, &model, &message, CancellationToken::new()).await?;
     futures::pin_mut!(stream);
 
     let result: Result<()> = async {

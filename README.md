@@ -2,7 +2,7 @@
 
 简单的 AI Agent 对话界面，使用 Tauri 2、Vue 3、Nuxt UI 4、Tailwind CSS 4、Vite、TypeScript 和 Rust。
 
-在桌面 App 登录后，输入消息并点击“发送”或按 Enter。Rust 通过 Responses API 请求模型，前端实时显示文字分片。等待首个分片时显示“正在思考…”。流中断时保留已有回复并显示错误。Shift + Enter 换行。每次请求只包含本条用户消息。
+在桌面 App 登录后，输入消息并点击“发送”或按 Enter。Rust 通过 Responses API 请求模型，前端实时显示文字分片。等待首个分片时显示“正在思考…”。生成期间点击同一个按钮上的“停止”即可取消。已收到的回复会保留，消息底部会显示“已停止输出”。连接异常时保留已有回复并显示错误。Shift + Enter 换行。每次请求只包含本条用户消息。
 
 Hash 路由使用 `/#/login` 和 `/#/`。旧的 `/#/settings` 链接会回到聊天页，未登录时先进入登录页。刷新或重启应用需要重新登录，退出登录会清除当前对话和草稿。
 
@@ -78,7 +78,7 @@ npm run tauri dev
 - `llm::responses::response_text` 返回文本。`response_with_history` 接收有序的 `Vec<InputItem>`，返回完整 `Response`。多轮调用可通过 `history.extend(response.output.into_iter().map(InputItem::from))` 追加模型输出。
 - `llm::responses::response_with_web_search` 在非流式 Responses 请求中启用服务端 `web_search`，返回完整 `Response`，其中包含模型实际发起的搜索及服务端提供的来源。
 - `llm::responses::response_with_tools` 执行计算器，并按 `call_id` 回传 `function_call_output`。`llm::responses_structured::response_structured` 通过 `text.format` 指定 JSON Schema，返回 `ActionPlan`。GAIA 使用同样的 Responses 请求格式。
-- `llm::responses_stream::stream_response` 读取文字分片和完成事件。Tauri 将它们转换成 `delta`、`done` 或 `error` 通道消息，120 秒超时覆盖请求建立和整个响应流。
+- `llm::responses_stream::response_stream` 读取文字分片和完成事件。Rust 调用方可传入 `CancellationToken` 的克隆，调用 `cancel()` 来中止请求建立或断开正在接收的流，并收到 `ResponseStreamCancelled`。Tauri 通过 `started` 确认请求已登记，通过 `delta` 返回文字分片，以 `done`、`cancelled` 或 `error` 结束。前端可按通道 ID 调用 `cancel_response_stream`。120 秒超时覆盖请求建立和整个响应流。
 - 请求使用 `{base_url}/responses`、`store: false`。桌面 App 的提示词由 Rust 作为 `instructions` 发送。SDK 兼容千问返回的空工具用量和仅含搜索计数的工具用量。
 
 ## Rust 示例
@@ -90,8 +90,8 @@ npm run tauri dev
 - `responses_with_tools.rs` 演示计算器工具调用。
 - `responses_history.rs`：调用 `response_with_history` 连续对话两轮，使用 `InputItem::from` 将第一轮完整输出加入历史，再发送追问。运行：`cargo run --manifest-path src-tauri/Cargo.toml --example responses_history`。
 - `responses_structured.rs`：调用 `response_structured`，将 `ActionPlan` 打印为格式化 JSON；模型需支持 JSON Schema 结构化输出。
-- `responses_stream.rs`：调用 `stream_response`，分片通过 `responses_stream` target 的 tracing 事件连续输出，不添加日志前缀或额外换行，结束时统一补一个换行。
-- `responses_concurrency.rs`：并发调用 `stream_response_with_retry`，通过 tracing 输出各任务的结果和错误。
+- `responses_stream.rs`：调用 `response_stream`，分片通过 `responses_stream` target 的 tracing 事件连续输出，不添加日志前缀或额外换行，结束时统一补一个换行。
+- `responses_concurrency.rs`：并发调用 `response_stream_with_retry`，通过 tracing 输出各任务的结果和错误。
 
 所有示例使用 `common::init_tracing()` 初始化日志，默认级别为 `INFO`，可通过 `RUST_LOG` 调整；普通回复、结构化 JSON 和流式分片统一使用 tracing 输出。
 
