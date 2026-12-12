@@ -52,7 +52,7 @@ pub(crate) async fn solve_problem(
         .text(format_setting)
         .stream(false)
         .build()?;
-    let response = crate::llm::responses::create_response(client, request)
+    let response = crate::llm::create_response(client, request)
         .await
         .context("GAIA model request failed")?;
     if response
@@ -79,7 +79,7 @@ pub(crate) async fn solve_problem(
             final_answer: String::new(),
         });
     }
-    crate::llm::responses::ensure_completed(&response)?;
+    crate::llm::ensure_completed(&response)?;
     let content = response
         .output_text()
         .ok_or_else(|| anyhow::anyhow!("No content in response"))?;

@@ -57,7 +57,7 @@ pub async fn response_stream(
             match event.and_then(super::deserialize::<ResponseStreamEvent>) {
                 Ok(ResponseStreamEvent::ResponseOutputTextDelta(event)) => yield Ok(event.delta),
                 Ok(ResponseStreamEvent::ResponseCompleted(event)) => {
-                    if let Err(error) = super::responses::ensure_completed(&event.response) {
+                    if let Err(error) = super::ensure_completed(&event.response) {
                         yield Err(error);
                     }
                     return;

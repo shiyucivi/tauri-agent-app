@@ -1,14 +1,16 @@
 use anyhow::{Context, Result, anyhow, ensure};
 use async_openai::{
-    Client, config::OpenAIConfig, error::OpenAIError, types::responses::{
-        CreateResponse, EasyInputContent, EasyInputMessage, FunctionCallOutputItemParam, FunctionToolCall, IncludeEnum, InputItem, Item, OutputItem, Response, Role, Status, Tool,
+    Client,
+    config::OpenAIConfig,
+    types::responses::{
+        EasyInputMessage, FunctionCallOutputItemParam, FunctionToolCall, IncludeEnum, InputItem,
+        Item, OutputItem, Response, Role, Tool,
     },
 };
-use tracing_subscriber::registry;
-use super::responses::{create_response, ensure_completed, extract_output_text};
 
+use super::{create_response, ensure_completed};
 use crate::api_config::ApiConfig;
-use crate::tools::{bulitin_tools_registry};
+use crate::tools::bulitin_tools_registry;
 
 pub async fn responses_react(
     client: &Client<OpenAIConfig>,

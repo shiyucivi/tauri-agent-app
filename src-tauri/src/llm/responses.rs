@@ -1,16 +1,14 @@
-use std::time::Duration;
-
-use anyhow::{Context, Result, anyhow, ensure};
+use anyhow::{Context, Result, ensure};
 use async_openai::{
     Client,
     config::OpenAIConfig,
-    error::OpenAIError,
     types::responses::{
-        CreateResponse, EasyInputContent, EasyInputMessage, FunctionCallOutputItemParam,
-        IncludeEnum, InputItem, Item, OutputItem, Response, Role, Status, Tool,
+        EasyInputContent, EasyInputMessage, FunctionCallOutputItemParam, IncludeEnum, InputItem,
+        Item, OutputItem, Response, Role, Tool,
     },
 };
 
+use super::{create_response, ensure_completed, extract_output_text};
 use crate::api_config::ApiConfig;
 use crate::tools::calculator::{CalculatorArgs, calculator};
 
@@ -88,60 +86,6 @@ pub async fn response_with_web_search(
     ensure_completed(&response)?;
     tracing::info!("Response with web search enabled finished");
     Ok(response)
-}
-
-pub(crate) async fn create_response(
-    client: &Client<OpenAIConfig>,
-    request: CreateResponse,
-) -> Result<Response> {
-    let response = async {
-        let value: serde_json::Value = client.responses().create_byot(request).await?;
-        super::deserialize(value)
-    };
-    match tokio::time::timeout(Duration::from_secs(120), response).await {
-        Ok(Ok(response)) => Ok(response),
-        Ok(Err(error)) => {
-            let message = match &error {
-                OpenAIError::ApiError(error) => format!(
-                    "Model API error (HTTP {}). Check model settings, quota, or service status.",
-                    error.status_code.as_u16()
-                ),
-                OpenAIError::JSONDeserialize(..) => {
-                    "Model API response format is not OpenAI-compatible.".into()
-                }
-                OpenAIError::Reqwest(_) => {
-                    "Cannot connect to the model API. Check the URL and network.".into()
-                }
-                _ => "Model request failed. Check the configuration and retry.".into(),
-            };
-            tracing::warn!("{message}");
-            Err(anyhow!(error).context(message))
-        }
-        Err(error) => {
-            tracing::warn!("Model response timed out");
-            Err(anyhow!(error).context("Model request timed out. Please retry later."))
-        }
-    }
-}
-
-pub(crate) fn ensure_completed(response: &Response) -> Result<()> {
-    ensure!(
-        response.error.is_none(),
-        "Model request failed. Check the configuration and retry."
-    );
-    ensure!(
-        response.status == Status::Completed,
-        "The model response did not complete. Please retry."
-    );
-    Ok(())
-}
-
-pub(super) fn extract_output_text(response: &Response) -> Result<String> {
-    ensure_completed(response)?;
-    response
-        .output_text()
-        .filter(|content| !content.trim().is_empty())
-        .context("The model returned no text.")
 }
 
 pub async fn response_with_tools(

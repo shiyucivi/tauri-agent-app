@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, ensure};
 use async_openai::{Client, config::OpenAIConfig, types::responses::ResponseFormatJsonSchema};
 
-use super::responses::{create_response, extract_output_text};
+use super::{create_response, extract_output_text};
 use crate::{api_config::ApiConfig, models::action_plan::ActionPlan};
 
 pub async fn response_structured(
