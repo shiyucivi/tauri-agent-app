@@ -1,0 +1,138 @@
+use serde_json::json;
+use tauri_agent_app_lib::tools::{
+    Tool, ToolCall, ToolError, ToolRegistry,
+    calculator::Calculator,
+    filesystem::{MAX_TEXT_BYTES, TextReader, TextWriter},
+};
+
+#[tokio::test]
+async fn registry_orders_tools_and_returns_failures_to_the_model() {
+    let mut registry = ToolRegistry::new();
+    registry.register(TextReader::new("unused.txt")).unwrap();
+    registry.register(Calculator).unwrap();
+    assert!(matches!(
+        registry.register(Calculator),
+        Err(ToolError::Duplicate)
+    ));
+    let names: Vec<_> = registry
+        .definitions()
+        .into_iter()
+        .map(|def| def.name)
+        .collect();
+    assert_eq!(names, ["calculator", "text_reader"]);
+    for (name, args, message) in [
+        ("missing", "{}", "Unknown tool"),
+        ("calculator", "{", "Invalid arguments"),
+        ("calculator", r#"["add",2,3]"#, "Invalid arguments"),
+        (
+            "calculator",
+            r#"{"operator":"add","arg1":2}"#,
+            "Invalid arguments",
+        ),
+        (
+            "calculator",
+            r#"{"operator":"add","arg1":2,"arg2":3,"extra":0}"#,
+            "Invalid arguments",
+        ),
+        (
+            "calculator",
+            r#"{"operator":"unknown","arg1":2,"arg2":3}"#,
+            "Invalid arguments",
+        ),
+        (
+            "calculator",
+            r#"{"operator":"divide","arg1":2,"arg2":0}"#,
+            "divide by zero",
+        ),
+        (
+            "calculator",
+            r#"{"operator":"multiply","arg1":1e308,"arg2":2}"#,
+            "Non-finite",
+        ),
+    ] {
+        let call = ToolCall {
+            name: name.into(),
+            call_id: "id".into(),
+            arguments: args.into(),
+        };
+        let output = registry.execute(call).await;
+        assert_eq!(output.call_id, "id");
+        assert!(!output.result.success);
+        assert!(output.result.message.unwrap().contains(message));
+        assert!(output.result.data.is_null());
+    }
+}
+
+#[tokio::test]
+async fn file_permissions_use_exact_aliases_and_never_overwrite() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("private-source");
+    let destination = dir.path().join("private-target");
+    std::fs::write(&source, "hello").unwrap();
+    let reader = TextReader::new(&source);
+    let writer = TextWriter::new(&destination);
+    for name in ["../source.txt", "another.txt", source.to_str().unwrap()] {
+        assert!(matches!(
+            reader.execute(json!({"path": name})).await,
+            Err(ToolError::AccessDenied)
+        ));
+        assert!(matches!(
+            writer.execute(json!({"path": name, "content":"x"})).await,
+            Err(ToolError::AccessDenied)
+        ));
+    }
+    assert!(!destination.exists());
+    let input = reader.execute(json!({"path": "source.txt"})).await.unwrap();
+    assert_eq!(
+        input.data,
+        json!({"path": "source.txt", "content": "hello"})
+    );
+    let output = writer
+        .execute(json!({"path": "result.txt", "content":"你好"}))
+        .await
+        .unwrap();
+    assert_eq!(output.data, json!({"path":"result.txt", "bytes":6}));
+    assert!(
+        writer
+            .execute(json!({"path": "result.txt", "content":"replace"}))
+            .await
+            .is_err()
+    );
+    assert_eq!(std::fs::read_to_string(destination).unwrap(), "你好");
+    assert_eq!(std::fs::read_to_string(source).unwrap(), "hello");
+}
+
+#[tokio::test]
+async fn files_are_limited_in_bytes_and_must_be_utf8() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("in");
+    let destination = dir.path().join("out");
+    let reader = TextReader::new(&source);
+    let writer = TextWriter::new(&destination);
+    for bytes in [vec![0xff], vec![b'a'; MAX_TEXT_BYTES + 1]] {
+        std::fs::write(&source, bytes).unwrap();
+        assert!(reader.execute(json!({"path":"source.txt"})).await.is_err());
+    }
+    assert!(
+        writer
+            .execute(json!({"path":"result.txt","content":"好".repeat(MAX_TEXT_BYTES / 3 + 1)}))
+            .await
+            .is_err()
+    );
+    assert!(!destination.exists());
+    let text = "a".repeat(MAX_TEXT_BYTES);
+    std::fs::write(&source, &text).unwrap();
+    assert_eq!(
+        reader
+            .execute(json!({"path":"source.txt"}))
+            .await
+            .unwrap()
+            .data["content"],
+        text
+    );
+    writer
+        .execute(json!({"path":"result.txt","content":text}))
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(destination).unwrap(), text);
+}

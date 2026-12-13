@@ -1,5 +1,3 @@
-use std::time::Duration;
-
 use anyhow::{Context, Result, anyhow, ensure};
 use async_openai::{
     Client,
@@ -20,13 +18,10 @@ pub(crate) async fn create_response(
     client: &Client<OpenAIConfig>,
     request: CreateResponse,
 ) -> Result<Response> {
-    let response = async {
-        let value: Value = client.responses().create_byot(request).await?;
-        deserialize(value)
-    };
-    match tokio::time::timeout(Duration::from_secs(120), response).await {
-        Ok(Ok(response)) => Ok(response),
-        Ok(Err(error)) => {
+    let response: Result<Value, OpenAIError> = client.responses().create_byot(request).await;
+    match response.and_then(deserialize) {
+        Ok(response) => Ok(response),
+        Err(error) => {
             let message = match &error {
                 OpenAIError::ApiError(error) => format!(
                     "Model API error (HTTP {}). Check model settings, quota, or service status.",
@@ -42,10 +37,6 @@ pub(crate) async fn create_response(
             };
             tracing::warn!("{message}");
             Err(anyhow!(error).context(message))
-        }
-        Err(error) => {
-            tracing::warn!("Model response timed out");
-            Err(anyhow!(error).context("Model request timed out. Please retry later."))
         }
     }
 }

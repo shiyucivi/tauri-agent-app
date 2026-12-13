@@ -1,5 +1,6 @@
 use futures::StreamExt;
 use serde_json::{Value, json};
+use std::time::Duration;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
@@ -8,7 +9,7 @@ use tokio::{
 };
 
 use super::{
-    ApiConfig, CancellationToken, Duration, ModelState, ResponseStreamEvent, send_response_stream,
+    ApiConfig, CancellationToken, ModelState, ResponseStreamEvent, send_response_stream,
     validate_desktop_model,
 };
 use crate::llm::responses_stream::{ResponseStreamCancelled, response_stream};
@@ -271,6 +272,32 @@ async fn streaming_command_rejects_a_stream_that_ends_before_completion() {
             .contains("before completion")
     );
     server.await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn slow_model_requests_keep_waiting_and_streaming_can_still_be_cancelled() {
+    // Leave both requests without response headers, well past the old 120-second limit.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let api = config(format!("http://{}/v1", listener.local_addr().unwrap()));
+    let client = api.create_client().unwrap();
+    let cancel = CancellationToken::new();
+    let (channel, events) = channel();
+    let text = crate::llm::responses::response_text(&client, &api, "qwen3.8-flash", "测试");
+    let stream = send_response_stream(
+        &client, &api, "qwen3.8-flash", "测试", channel, cancel.clone(),
+    );
+    futures::pin_mut!(text, stream);
+    assert!(futures::poll!(&mut text).is_pending());
+    assert!(futures::poll!(&mut stream).is_pending());
+    tokio::time::advance(Duration::from_secs(600)).await;
+    assert!(futures::poll!(&mut text).is_pending());
+    assert!(futures::poll!(&mut stream).is_pending());
+    cancel.cancel();
+    stream.await.unwrap();
+    assert_eq!(
+        events.try_iter().collect::<Vec<_>>(),
+        vec![json!({ "type": "cancelled" })],
+    );
 }
 
 #[tokio::test]

@@ -22,7 +22,8 @@ tauri = { version = "2", features = [] }
 async-openai = { version = "0.43", default-features = false, features = ["responses", "byot", "native-tls"] }
 async-stream = "0.3"
 serde = { version = "1", features = ["derive"] }
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "fs", "io-util"] }
+thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2"
@@ -39,6 +40,7 @@ uuid = { version = "1.29.3", features = ["serde", "v4"] }
 chrono = "0.4.46"
 
 [dev-dependencies]
+tempfile = "3"
 dotenvy = "0.15"
 serde_json = "1"
 tokio = { version = "1", features = ["net", "io-util", "test-util"] }

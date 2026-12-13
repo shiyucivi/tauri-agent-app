@@ -1,6 +1,5 @@
 use std::collections::{HashMap, hash_map::Entry};
 use std::sync::Mutex;
-use std::time::Duration;
 
 use anyhow::{Context, ensure};
 use async_openai::{Client, config::OpenAIConfig, error::OpenAIError};
@@ -133,7 +132,7 @@ async fn send_response_stream(
     on_event: Channel<ResponseStreamEvent>,
     cancellation: CancellationToken,
 ) -> Result<(), InvokeError> {
-    let result = tokio::time::timeout(Duration::from_secs(120), async {
+    let result = async {
         let stream =
             llm::responses_stream::response_stream(client, config, model, message, cancellation)
                 .await?;
@@ -151,10 +150,8 @@ async fn send_response_stream(
         }
         ensure!(has_text, "The model returned no text.");
         Ok::<_, anyhow::Error>(())
-    })
-    .await
-    .context("Model request timed out. Please retry later.")
-    .and_then(|result| result);
+    }
+    .await;
 
     let event = match result {
         Ok(()) => ResponseStreamEvent::Done,

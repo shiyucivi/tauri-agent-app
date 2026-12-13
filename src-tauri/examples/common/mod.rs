@@ -22,6 +22,8 @@ pub fn config_from_env() -> Result<(ApiConfig, String)> {
     Ok((config, model))
 }
 
+// Some binaries use fixed prompts to verify a specific tool sequence.
+#[allow(dead_code)]
 pub fn message_from_args(default: &str) -> String {
     let args: Vec<String> = env::args().skip(1).collect();
     if args.is_empty() {

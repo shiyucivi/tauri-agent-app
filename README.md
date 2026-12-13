@@ -72,13 +72,48 @@ npm run tauri dev
 
 运行 Rust 配置与 SDK 调用测试：`cargo test --manifest-path src-tauri/Cargo.toml`。测试使用本地模拟 API，不消耗模型额度。
 
+## Rust Agent 核心
+
+在项目根目录运行以下命令即可验证核心逻辑。测试使用脚本模型、本地模拟 Responses 服务和临时文件，无需模型密钥。
+
+```powershell
+cargo test --manifest-path src-tauri/Cargo.toml
+cargo check --manifest-path src-tauri/Cargo.toml --examples
+```
+
+如需调用真实模型，按下文「Rust 示例」配置 `src-tauri/.env`，选择支持 Responses 函数调用的模型。以下命令会向该模型发送任务，翻译示例还会发送样例文件正文。
+
+```powershell
+cargo run --manifest-path src-tauri/Cargo.toml --example agent_calculator
+cargo run --manifest-path src-tauri/Cargo.toml --example agent_translate
+```
+
+- 计算示例先求和再乘以 19，预期结果为 8018。示例检查至少两次成功的计算器调用。
+- 翻译示例读取 `src-tauri/examples/translation-source.txt`，依次检查读取、写入成功并验证译文非空。每次运行的输出保存到 `src-tauri/target/agent-translations/<UUID>/result.txt`，完成后打印路径。
+
+### 运行与扩展
+
+入口位于 `src-tauri/src/agent.rs`。参考 `examples/common/agent.rs`，将模型适配器、显式注册的工具和 `AgentConfig` 传入 `AgentRuntime::new`，再调用 `run(request, cancellation, events)`。一次运行只处理一条用户指令，可以内部多轮调用工具。运行结束后释放历史，桌面聊天仍沿用现有文本流。
+
+1. `AgentModel::start` 为每个任务创建独立的 `ModelRun`。替换模型时实现这两个接口。现有 `ResponsesAdapter` 使用非流式请求，在 `store: false` 下回放完整输出和按 `call_id` 对应的工具结果。
+2. 扩展工具时实现 `tools::Tool` 的 `definition` 和 `execute`，通过 `ToolRegistry::register` 注册。工具按模型返回顺序串行执行。工具失败会作为结构化结果回传，允许模型修正，整个任务不会自动重试。
+3. 通过 `AgentEventSink` 接收运行、轮次和工具事件。`TracingEventSink` 只记录事件元数据。调用方可克隆 `CancellationToken` 并调用 `cancel()` 停止任务。取消不会回滚已发起的文件操作，写入中断时请检查目标文件。
+
+默认最多请求模型 8 轮、调用工具 16 次。最后一轮只接受最终答案。应用对 Agent 任务、工具执行和模型请求均不设超时。若模型或工具一直没有响应，任务会持续等待，直到调用方主动取消或底层连接报错。
+
+### 文件授权
+
+`tools::filesystem::TextReader::new` 和 `TextWriter::new` 分别绑定调用方指定的源文件和目标文件。模型只能使用固定别名 `source.txt` 和 `result.txt`。读写限制为每个文件 64 KiB 的 UTF-8 文本，写入要求目标文件尚不存在。调用方应选择可信的本地路径和已有的目标目录。
+
+旧 `llm::responses_react` 学习示例使用独立的 `tools::fs`，允许模型指定路径并覆盖文件。正式 Agent 不会自动加载这组工具。
+
 ## Rust 模型调用
 
 - Rust 入口创建 `Client<OpenAIConfig>`，`llm` 的调用函数接收 `&Client<OpenAIConfig>` 和 `&ApiConfig`。Tauri 应用内的 `response_text` 和 `response_stream` 命令共用一个客户端，命令行示例和 GAIA 各自在一次运行中复用客户端。
 - `llm::responses::response_text` 返回文本。`response_with_history` 接收有序的 `Vec<InputItem>`，返回完整 `Response`。多轮调用可通过 `history.extend(response.output.into_iter().map(InputItem::from))` 追加模型输出。
 - `llm::responses::response_with_web_search` 在非流式 Responses 请求中启用服务端 `web_search`，返回完整 `Response`，其中包含模型实际发起的搜索及服务端提供的来源。
 - `llm::responses::response_with_tools` 执行计算器，并按 `call_id` 回传 `function_call_output`。`llm::responses_structured::response_structured` 通过 `text.format` 指定 JSON Schema，返回 `ActionPlan`。GAIA 使用同样的 Responses 请求格式。
-- `llm::responses_stream::response_stream` 读取文字分片和完成事件。Rust 调用方可传入 `CancellationToken` 的克隆，调用 `cancel()` 来中止请求建立或断开正在接收的流，并收到 `ResponseStreamCancelled`。Tauri 通过 `started` 确认请求已登记，通过 `delta` 返回文字分片，以 `done`、`cancelled` 或 `error` 结束。前端可按通道 ID 调用 `cancel_response_stream`。120 秒超时覆盖请求建立和整个响应流。
+- `llm::responses_stream::response_stream` 读取文字分片和完成事件。Rust 调用方可传入 `CancellationToken` 的克隆，调用 `cancel()` 来中止请求建立或断开正在接收的流，并收到 `ResponseStreamCancelled`。Tauri 通过 `started` 确认请求已登记，通过 `delta` 返回文字分片，以 `done`、`cancelled` 或 `error` 结束。前端可按通道 ID 调用 `cancel_response_stream`。
 - 请求使用 `{base_url}/responses`、`store: false`。桌面 App 的提示词由 Rust 作为 `instructions` 发送。SDK 兼容千问返回的空工具用量和仅含搜索计数的工具用量。
 
 ## Rust 示例
