@@ -1,10 +1,11 @@
-pub mod definition;
 use serde::{Deserialize, Serialize};
 use schemars::{JsonSchema, schema_for};
 use super::tool::{ToolResult, ResponsesTool};
 
 #[derive(Debug, JsonSchema, Deserialize, Serialize)]
+#[schemars(deny_unknown_fields)]
 pub struct CalculatorArgs {
+    #[schemars(extend("enum" = ["add", "subtract", "multiply", "divide"]))]
     pub operator: String,
     pub arg1: f64,
     pub arg2: f64

@@ -35,7 +35,7 @@ tokio-util = "0.7"
 backon = "1.6.0"
 reqwest = { version = "0.13.5", features = ["json"] }
 async-trait = "0.1.92"
-uuid = { version = "1.29.3", features = ["serde", "v4"]}
+uuid = { version = "1.29.3", features = ["serde", "v4"] }
 chrono = "0.4.46"
 
 [dev-dependencies]

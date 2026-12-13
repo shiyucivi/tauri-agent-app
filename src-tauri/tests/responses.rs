@@ -1,4 +1,4 @@
-use async_openai::types::responses::{InputItem, OutputItem, WebSearchToolCallAction};
+use async_openai::types::responses::{InputItem, OutputItem, Tool, WebSearchToolCallAction};
 use serde_json::{Value, json};
 use tauri_agent_app_lib::{
     api_config::ApiConfig,
@@ -8,7 +8,7 @@ use tauri_agent_app_lib::{
         },
         responses_structured::response_structured,
     },
-    tools::builtin_tools,
+    tools::{calculator::Calculator, tool::ResponsesTool},
 };
 
 #[path = "support/responses.rs"]
@@ -553,6 +553,10 @@ async fn completion_rejects_failed_and_incomplete_responses_with_partial_text() 
     }
 }
 
+fn calculator_tools() -> Vec<Tool> {
+    vec![Calculator.definition().unwrap()]
+}
+
 #[tokio::test]
 async fn tool_completion_replays_reasoning_and_returns_each_calculator_result() {
     let mut first = response(Value::Null);
@@ -586,7 +590,7 @@ async fn tool_completion_replays_reasoning_and_returns_each_calculator_result() 
             &api,
             TEST_MODEL,
             " 计算乘法和除法 ",
-            builtin_tools()
+            calculator_tools()
         )
         .await
         .unwrap(),
@@ -604,9 +608,11 @@ async fn tool_completion_replays_reasoning_and_returns_each_calculator_result() 
     let initial = &requests[0].1;
     assert_eq!(initial["tools"][0]["type"], "function");
     assert_eq!(initial["tools"][0]["name"], "calculator");
+    let parameters = &initial["tools"][0]["parameters"];
+    assert_eq!(parameters["additionalProperties"], false);
     assert_eq!(
-        initial["tools"][0]["parameters"]["additionalProperties"],
-        false
+        parameters["properties"]["operator"]["enum"],
+        json!(["add", "subtract", "multiply", "divide"])
     );
     assert!(initial["tools"][0].get("function").is_none());
     assert_eq!(initial["include"], json!(["reasoning.encrypted_content"]));
@@ -634,7 +640,7 @@ async fn tool_completion_handles_direct_answers_and_rejects_invalid_calls() {
     let api = config(base_url);
     let client = api.create_client().unwrap();
     assert_eq!(
-        response_with_tools(&client, &api, TEST_MODEL, "你好", builtin_tools())
+        response_with_tools(&client, &api, TEST_MODEL, "你好", calculator_tools())
             .await
             .unwrap(),
         "直接回答"
@@ -649,7 +655,7 @@ async fn tool_completion_handles_direct_answers_and_rejects_invalid_calls() {
         let (base_url, server) = mock_api("200 OK", body).await;
         let api = config(base_url);
         let client = api.create_client().unwrap();
-        let error = response_with_tools(&client, &api, TEST_MODEL, "你好", builtin_tools())
+        let error = response_with_tools(&client, &api, TEST_MODEL, "你好", calculator_tools())
             .await
             .unwrap_err()
             .to_string();
