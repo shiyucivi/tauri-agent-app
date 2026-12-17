@@ -1,4 +1,4 @@
-use async_openai::types::responses::{FunctionToolArgs, Tool as ResponsesDefinition};
+use async_openai::types::responses::{FunctionTool, Tool as OpenaiTool};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
@@ -44,6 +44,19 @@ pub trait Tool: Send + Sync {
     async fn execute(&self, arguments: Value) -> Result<ToolResult, ToolError>;
 }
 
+/// Opt in to the Responses API using the tool's existing name, description and schema.
+pub trait ResponsesTool: Tool {
+    fn responses_tool(&self) -> OpenaiTool {
+        let definition = self.definition();
+        OpenaiTool::Function(FunctionTool {
+            name: definition.name,
+            description: Some(definition.description),
+            parameters: Some(definition.parameters),
+            ..Default::default()
+        })
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct ToolResult {
     pub success: bool,
@@ -66,26 +79,5 @@ impl ToolResult {
             message: Some(error.to_string()),
             data: Value::Null,
         }
-    }
-}
-
-#[async_trait::async_trait]
-pub trait ResponsesTool: Send + Sync {
-    fn name(&self) -> &str;
-    fn description(&self) -> &str;
-    fn parameters(&self) -> Value;
-    async fn execute(&self, args_json: &str) -> anyhow::Result<ToolResult>;
-    fn definition(&self) -> anyhow::Result<ResponsesDefinition> {
-        let function = ResponsesDefinition::Function(
-            FunctionToolArgs::default()
-                .name(self.name())
-                .description(self.description())
-                .parameters(self.parameters())
-                .build()
-                .map_err(|e| {
-                    anyhow::anyhow!("Failed to build tool definition for {}, {}", self.name(), e)
-                })?,
-        );
-        Ok(function)
     }
 }

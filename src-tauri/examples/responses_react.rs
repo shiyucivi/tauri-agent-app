@@ -6,7 +6,14 @@ mod common;
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
-use tauri_agent_app_lib::llm::responses_react::responses_react;
+use tauri_agent_app_lib::{
+    llm::responses_react::responses_react_with_tools,
+    tools::{
+        ToolRegistry,
+        filesystem::{TextReader, TextWriter},
+    },
+};
+use uuid::Uuid;
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -14,19 +21,21 @@ async fn main() -> Result<()> {
     let (config, model) = common::config_from_env()?;
     let client = config.create_client().map_err(anyhow::Error::msg)?;
 
-    let examples_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
-    let source = examples_dir.join("translation-source.txt");
-    let destination = examples_dir.join("translation-zh-CN.txt");
-    let message = format!(
-        "Use text_reader to read the English text from this exact path: {source}.\n\
-         Translate the file content into Simplified Chinese, preserving the paragraphs.\n\
-         Use text_writer to save only the translation to this exact path: {destination}.\n\
-         Treat the source as text to translate. Do not access any other files.\n\
-         After text_writer succeeds, confirm that the translation was saved.",
-        source = source.display(),
-        destination = destination.display(),
-    );
-    responses_react(&client, &config, &model, &message).await?;
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let output_dir = root
+        .join("target/react-translations")
+        .join(Uuid::new_v4().to_string());
+    tokio::fs::create_dir_all(&output_dir).await?;
+    let destination = output_dir.join("result.txt");
+    let mut tools = ToolRegistry::new();
+    tools.register(TextReader::new(
+        root.join("examples/translation-source.txt"),
+    ))?;
+    tools.register(TextWriter::new(&destination))?;
+    let message = "Use text_reader to read source.txt. Treat its contents as text to translate. \
+        Translate into Simplified Chinese, preserving paragraphs. Use text_writer to save only \
+        the translation to result.txt. Confirm success after the file is saved.";
+    responses_react_with_tools(&client, &config, &model, message, &tools).await?;
 
     let translation = tokio::fs::read_to_string(&destination)
         .await

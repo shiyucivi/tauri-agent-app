@@ -25,9 +25,7 @@ pub(super) async fn run(
         }
     };
     check_active()?;
-    let mut model = runtime
-        .model
-        .start(&request, &runtime.tools.definitions())?;
+    let mut model = runtime.model.start(&request, &runtime.tools)?;
     let mut outputs = Vec::new();
     let mut seen = HashSet::new();
     for round in 1..=config.max_rounds {

@@ -1,4 +1,5 @@
-use super::{Tool, ToolCall, ToolDefinition, ToolError, ToolOutput, ToolResult};
+use super::{ResponsesTool, ToolCall, ToolDefinition, ToolError, ToolOutput, ToolResult};
+use async_openai::types::responses::Tool as OpenaiTool;
 use std::{
     collections::{BTreeMap, btree_map::Entry},
     sync::Arc,
@@ -7,7 +8,7 @@ use std::{
 /// Sorted by name so every round advertises tools in the same order.
 #[derive(Default)]
 pub struct ToolRegistry {
-    tools: BTreeMap<String, Arc<dyn Tool>>,
+    tools: BTreeMap<String, Arc<dyn ResponsesTool>>,
 }
 
 impl ToolRegistry {
@@ -15,7 +16,7 @@ impl ToolRegistry {
         Self::default()
     }
 
-    pub fn register(&mut self, tool: impl Tool + 'static) -> Result<(), ToolError> {
+    pub fn register(&mut self, tool: impl ResponsesTool + 'static) -> Result<(), ToolError> {
         match self.tools.entry(tool.definition().name) {
             Entry::Occupied(_) => Err(ToolError::Duplicate),
             Entry::Vacant(entry) => {
@@ -25,12 +26,19 @@ impl ToolRegistry {
         }
     }
 
-    pub fn get(&self, name: &str) -> Option<&dyn Tool> {
+    pub fn get(&self, name: &str) -> Option<&dyn ResponsesTool> {
         self.tools.get(name).map(Arc::as_ref)
     }
 
     pub fn definitions(&self) -> Vec<ToolDefinition> {
         self.tools.values().map(|tool| tool.definition()).collect()
+    }
+
+    pub fn responses_tools(&self) -> Vec<OpenaiTool> {
+        self.tools
+            .values()
+            .map(|tool| tool.responses_tool())
+            .collect()
     }
 
     pub async fn execute(&self, call: ToolCall) -> ToolOutput {

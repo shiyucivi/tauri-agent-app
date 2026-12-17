@@ -1,5 +1,5 @@
 use super::{AgentError, AgentRequest};
-use crate::tools::{ToolCall, ToolDefinition, ToolOutput};
+use crate::tools::{ToolCall, ToolOutput, ToolRegistry};
 
 #[derive(Clone, Debug)]
 pub struct ModelTurn {
@@ -12,7 +12,7 @@ pub trait AgentModel: Send + Sync {
     fn start(
         &self,
         request: &AgentRequest,
-        tools: &[ToolDefinition],
+        tools: &ToolRegistry,
     ) -> Result<Box<dyn ModelRun>, AgentError>;
 }
 

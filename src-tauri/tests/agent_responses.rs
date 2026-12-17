@@ -5,6 +5,7 @@ use tauri_agent_app_lib::{
         AgentConfig, AgentError, AgentRequest, AgentRuntime, ResponsesAdapter, TracingEventSink,
     },
     api_config::ApiConfig,
+    llm::responses_react::responses_react_with_tools,
     tools::{
         ToolRegistry,
         calculator::Calculator,
@@ -111,6 +112,44 @@ async fn replays_complete_outputs_pairs_calls_and_starts_fresh_on_reuse() {
     let fresh = &requests[2].1["input"];
     assert_eq!(fresh.as_array().unwrap().len(), 1);
     assert_eq!(fresh[0]["content"], "hello");
+}
+
+#[tokio::test]
+async fn react_only_executes_registered_tools_with_authorized_aliases() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("input.txt");
+    std::fs::write(&source, "hello").unwrap();
+    let mut tools = ToolRegistry::new();
+    tools.register(TextReader::new(&source)).unwrap();
+
+    let mut first = response(Value::Null);
+    first["output"] = json!([
+        call("denied", "text_reader", json!({"path": source})),
+        call(
+            "missing",
+            "text_writer",
+            json!({"path":"result.txt","content":"x"})
+        ),
+        call("allowed", "text_reader", json!({"path":"source.txt"})),
+    ]);
+    let (url, server) = mock_responses(vec![ok(first), ok(response(json!("Done")))]).await;
+    let api = config(url);
+    let client = api.create_client().unwrap();
+    responses_react_with_tools(&client, &api, "test-model", "read", &tools)
+        .await
+        .unwrap();
+
+    let requests = server.await.unwrap();
+    let tools = requests[0].1["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0]["name"], "text_reader");
+    let input = &requests[1].1["input"];
+    assert_eq!(tool_result(&input[4], "denied")["success"], false);
+    assert_eq!(tool_result(&input[5], "missing")["success"], false);
+    assert_eq!(
+        tool_result(&input[6], "allowed")["data"]["content"],
+        "hello"
+    );
 }
 
 #[tokio::test]

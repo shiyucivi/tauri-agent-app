@@ -1,9 +1,43 @@
 use serde_json::json;
 use tauri_agent_app_lib::tools::{
-    Tool, ToolCall, ToolError, ToolRegistry,
+    ResponsesTool, Tool, ToolCall, ToolError, ToolRegistry,
     calculator::Calculator,
     filesystem::{MAX_TEXT_BYTES, TextReader, TextWriter},
 };
+
+#[test]
+fn responses_definitions_match_each_concrete_tool_and_omit_local_paths() {
+    let reader = TextReader::new("private-input.txt");
+    let writer = TextWriter::new("private-output.txt");
+    let expected = vec![
+        Calculator.responses_tool(),
+        reader.responses_tool(),
+        writer.responses_tool(),
+    ];
+    let mut registry = ToolRegistry::new();
+    registry.register(writer).unwrap();
+    registry.register(reader).unwrap();
+    registry.register(Calculator).unwrap();
+
+    let tools = registry.responses_tools();
+    assert_eq!(tools, expected);
+    for (api, definition) in tools.iter().zip(registry.definitions()) {
+        let tool = registry.get(&definition.name).unwrap();
+        assert_eq!(&tool.responses_tool(), api);
+        assert_eq!(tool.definition().name, definition.name);
+        let value = serde_json::to_value(api).unwrap();
+        assert_eq!(
+            value,
+            json!({
+                "type": "function",
+                "name": definition.name,
+                "description": definition.description,
+                "parameters": definition.parameters,
+            })
+        );
+        assert!(!value.to_string().contains("private-"));
+    }
+}
 
 #[tokio::test]
 async fn registry_orders_tools_and_returns_failures_to_the_model() {

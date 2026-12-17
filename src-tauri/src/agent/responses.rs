@@ -1,15 +1,14 @@
 use super::{AgentError, AgentModel, AgentRequest, ModelRun, ModelTurn};
 use crate::{
     api_config::ApiConfig,
-    llm::{create_response, ensure_completed},
-    tools::{ToolCall, ToolDefinition, ToolOutput},
+    llm::{create_response, ensure_completed, responses::tool_output_item},
+    tools::{ToolOutput, ToolRegistry},
 };
 use async_openai::{
     Client,
     config::OpenAIConfig,
     types::responses::{
-        EasyInputMessage, FunctionCallOutputItemParam, FunctionToolArgs, IncludeEnum, InputItem,
-        Item, OutputItem, OutputMessageContent, Role, Tool,
+        EasyInputMessage, IncludeEnum, InputItem, OutputItem, OutputMessageContent, Role, Tool,
     },
 };
 
@@ -36,20 +35,8 @@ impl AgentModel for ResponsesAdapter {
     fn start(
         &self,
         request: &AgentRequest,
-        tools: &[ToolDefinition],
+        tools: &ToolRegistry,
     ) -> Result<Box<dyn ModelRun>, AgentError> {
-        let tools = tools
-            .iter()
-            .map(|definition| {
-                FunctionToolArgs::default()
-                    .name(&definition.name)
-                    .description(&definition.description)
-                    .parameters(definition.parameters.clone())
-                    .build()
-                    .map(Tool::Function)
-                    .map_err(|_| AgentError::RequestBuild)
-            })
-            .collect::<Result<_, _>>()?;
         let user = EasyInputMessage {
             role: Role::User,
             content: request.message.trim().into(),
@@ -58,7 +45,7 @@ impl AgentModel for ResponsesAdapter {
         Ok(Box::new(ResponsesRun {
             adapter: self.clone(),
             model: request.model.clone(),
-            tools,
+            tools: tools.responses_tools(),
             history: vec![user.into()],
         }))
     }
@@ -68,19 +55,8 @@ impl AgentModel for ResponsesAdapter {
 impl ModelRun for ResponsesRun {
     async fn next(&mut self, outputs: Vec<ToolOutput>) -> Result<ModelTurn, AgentError> {
         for output in outputs {
-            let result = serde_json::to_string(&output.result).map_err(|_| AgentError::Protocol)?;
-            self.history.push(
-                Item::FunctionCallOutput(FunctionCallOutputItemParam {
-                    call_id: Some(output.call_id),
-                    output: result.into(),
-                    id: None,
-                    status: None,
-                    name: None,
-                    namespace: None,
-                    caller: None,
-                })
-                .into(),
-            );
+            self.history
+                .push(tool_output_item(output).map_err(|_| AgentError::Protocol)?);
         }
         let mut request = self
             .adapter
@@ -102,11 +78,7 @@ impl ModelRun for ResponsesRun {
         let mut tool_calls = Vec::new();
         for item in &response.output {
             match item {
-                OutputItem::FunctionCall(call) => tool_calls.push(ToolCall {
-                    call_id: call.call_id.clone(),
-                    name: call.name.clone(),
-                    arguments: call.arguments.clone(),
-                }),
+                OutputItem::FunctionCall(call) => tool_calls.push(call.into()),
                 OutputItem::Message(message)
                     if message
                         .content

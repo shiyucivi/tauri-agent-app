@@ -3,14 +3,43 @@ use async_openai::{
     Client,
     config::OpenAIConfig,
     types::responses::{
-        EasyInputContent, EasyInputMessage, FunctionCallOutputItemParam, IncludeEnum, InputItem,
-        Item, OutputItem, Response, Role, Tool,
+        EasyInputContent, EasyInputMessage, FunctionCallOutputItemParam, FunctionToolCall,
+        IncludeEnum, InputItem, Item, OutputItem, Response, Role, Tool,
     },
 };
 
 use super::{create_response, ensure_completed, extract_output_text};
 use crate::api_config::ApiConfig;
 use crate::tools::calculator::{CalculatorArgs, calculator};
+use crate::tools::{ToolCall, ToolOutput};
+
+impl From<&FunctionToolCall> for ToolCall {
+    fn from(call: &FunctionToolCall) -> Self {
+        Self {
+            call_id: call.call_id.clone(),
+            name: call.name.clone(),
+            arguments: call.arguments.clone(),
+        }
+    }
+}
+
+pub(crate) fn tool_output_item(output: ToolOutput) -> serde_json::Result<InputItem> {
+    let result = serde_json::to_string(&output.result)?;
+    Ok(function_output_item(output.call_id, result))
+}
+
+fn function_output_item(call_id: String, output: String) -> InputItem {
+    Item::FunctionCallOutput(FunctionCallOutputItemParam {
+        call_id: Some(call_id),
+        output: output.into(),
+        id: None,
+        status: None,
+        name: None,
+        namespace: None,
+        caller: None,
+    })
+    .into()
+}
 
 /// Sends the full conversation history in order and returns the complete response.
 /// Append `response.output.into_iter().map(InputItem::from)` before the next call.
@@ -137,18 +166,7 @@ pub async fn response_with_tools(
                 Ok(number) => number.to_string(),
                 Err(error) => error,
             };
-            input.push(
-                Item::FunctionCallOutput(FunctionCallOutputItemParam {
-                    call_id: Some(call.call_id),
-                    output: output.into(),
-                    id: None,
-                    status: None,
-                    name: None,
-                    namespace: None,
-                    caller: None,
-                })
-                .into(),
-            );
+            input.push(function_output_item(call.call_id, output));
         }
     }
     request.input = input.into();

@@ -1,14 +1,15 @@
-use async_openai::types::responses::{InputItem, OutputItem, Tool, WebSearchToolCallAction};
+use async_openai::types::responses::{InputItem, OutputItem, Tool as OpenaiTool, WebSearchToolCallAction};
 use serde_json::{Value, json};
 use tauri_agent_app_lib::{
     api_config::ApiConfig,
     llm::{
         responses::{
-            response_text, response_with_history, response_with_tools, response_with_web_search,
+            response_text, response_with_history, response_with_tools,
+            response_with_web_search,
         },
         responses_structured::response_structured,
     },
-    tools::{calculator::Calculator, tool::ResponsesTool},
+    tools::{ResponsesTool, calculator::Calculator},
 };
 
 #[path = "support/responses.rs"]
@@ -553,8 +554,8 @@ async fn completion_rejects_failed_and_incomplete_responses_with_partial_text() 
     }
 }
 
-fn calculator_tools() -> Vec<Tool> {
-    vec![Calculator.definition().unwrap()]
+fn calculator_tools() -> Vec<OpenaiTool> {
+    vec![Calculator.responses_tool()]
 }
 
 #[tokio::test]

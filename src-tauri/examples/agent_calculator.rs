@@ -12,9 +12,13 @@ async fn main() -> Result<()> {
     tools.register(Calculator)?;
     let result = example::run(
         tools,
-        "请计算 (137 + 285) × 19。先调用 calculator 求和，再将返回的结果用于第二次 calculator 乘法调用，最后用中文回答。",
+        "请分两轮调用 calculator，每轮只调用一次，禁止心算。\n\
+         第一轮用 add 计算 137 + 285。\n\
+         等待工具成功返回后，第二轮用 multiply 将返回值乘以 19。\n\
+         收到第二次成功结果后，再用中文回答。",
         &["calculator", "calculator"],
-    ).await?;
+    )
+    .await?;
     tracing::info!("{}", result.answer);
     Ok(())
 }

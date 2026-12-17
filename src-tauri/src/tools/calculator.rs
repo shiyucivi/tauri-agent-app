@@ -1,4 +1,4 @@
-use super::tool::{ResponsesTool, Tool, ToolDefinition, ToolError, ToolResult};
+use super::{ResponsesTool, Tool, ToolDefinition, ToolError, ToolResult};
 use schemars::{JsonSchema, schema_for};
 use serde::{Deserialize, Serialize};
 
@@ -12,6 +12,8 @@ pub struct CalculatorArgs {
 }
 
 pub struct Calculator;
+
+impl ResponsesTool for Calculator {}
 
 #[async_trait::async_trait]
 impl Tool for Calculator {
@@ -36,32 +38,6 @@ impl Tool for Calculator {
             return Err(ToolError::Execution("Non-finite result"));
         }
         Ok(ToolResult::success(serde_json::json!(number)))
-    }
-}
-
-#[async_trait::async_trait]
-impl ResponsesTool for Calculator {
-    fn name(&self) -> &str {
-        "calculator"
-    }
-    fn description(&self) -> &str {
-        "Perform basic arithmetic operations"
-    }
-    fn parameters(&self) -> serde_json::Value {
-        serde_json::to_value(schema_for!(CalculatorArgs))
-            .expect("Failed to serialize CalculatorArgs schema")
-    }
-    async fn execute(&self, args_json: &str) -> anyhow::Result<ToolResult> {
-        let args: CalculatorArgs = serde_json::from_str(args_json)?;
-        let operator = args.operator;
-        let arg1 = args.arg1;
-        let arg2 = args.arg2;
-        let result = calculator(&operator, arg1, arg2).map_err(|e| anyhow::anyhow!(e))?;
-        Ok(ToolResult {
-            success: true,
-            message: None,
-            data: serde_json::json!(result),
-        })
     }
 }
 

@@ -1,4 +1,4 @@
-use super::{Tool, ToolDefinition, ToolError, ToolResult};
+use super::{ResponsesTool, Tool, ToolDefinition, ToolError, ToolResult};
 use schemars::{JsonSchema, schema_for};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -29,6 +29,8 @@ struct ReadArgs {
     #[schemars(extend("enum" = ["source.txt"]))]
     path: String,
 }
+
+impl ResponsesTool for TextReader {}
 
 #[async_trait::async_trait]
 impl Tool for TextReader {
@@ -85,6 +87,8 @@ struct WriteArgs {
     path: String,
     content: String,
 }
+
+impl ResponsesTool for TextWriter {}
 
 #[async_trait::async_trait]
 impl Tool for TextWriter {

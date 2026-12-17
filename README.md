@@ -96,7 +96,7 @@ cargo run --manifest-path src-tauri/Cargo.toml --example agent_translate
 入口位于 `src-tauri/src/agent.rs`。参考 `examples/common/agent.rs`，将模型适配器、显式注册的工具和 `AgentConfig` 传入 `AgentRuntime::new`，再调用 `run(request, cancellation, events)`。一次运行只处理一条用户指令，可以内部多轮调用工具。运行结束后释放历史，桌面聊天仍沿用现有文本流。
 
 1. `AgentModel::start` 为每个任务创建独立的 `ModelRun`。替换模型时实现这两个接口。现有 `ResponsesAdapter` 使用非流式请求，在 `store: false` 下回放完整输出和按 `call_id` 对应的工具结果。
-2. 扩展工具时实现 `tools::Tool` 的 `definition` 和 `execute`，通过 `ToolRegistry::register` 注册。工具按模型返回顺序串行执行。工具失败会作为结构化结果回传，允许模型修正，整个任务不会自动重试。
+2. 在工具文件中实现 `Tool` 的 `definition` 和 `execute`，再用 `impl ResponsesTool for Calculator {}` 这样的声明启用 Responses API 支持。`ResponsesTool: Tool` 要求实现者具备基础工具能力。默认的 `responses_tool()` 直接用通用定义构建 API 工具，特殊工具可重写此方法。`ToolRegistry::register` 只接受实现了 `ResponsesTool` 的工具。Agent 和 ReAct 通过 `responses_tools()` 获取定义，按模型返回顺序串行执行工具，并将失败结果回传给模型。
 3. 通过 `AgentEventSink` 接收运行、轮次和工具事件。`TracingEventSink` 只记录事件元数据。调用方可克隆 `CancellationToken` 并调用 `cancel()` 停止任务。取消不会回滚已发起的文件操作，写入中断时请检查目标文件。
 
 默认最多请求模型 8 轮、调用工具 16 次。最后一轮只接受最终答案。应用对 Agent 任务、工具执行和模型请求均不设超时。若模型或工具一直没有响应，任务会持续等待，直到调用方主动取消或底层连接报错。
@@ -105,7 +105,7 @@ cargo run --manifest-path src-tauri/Cargo.toml --example agent_translate
 
 `tools::filesystem::TextReader::new` 和 `TextWriter::new` 分别绑定调用方指定的源文件和目标文件。模型只能使用固定别名 `source.txt` 和 `result.txt`。读写限制为每个文件 64 KiB 的 UTF-8 文本，写入要求目标文件尚不存在。调用方应选择可信的本地路径和已有的目标目录。
 
-旧 `llm::responses_react` 学习示例使用独立的 `tools::fs`，允许模型指定路径并覆盖文件。正式 Agent 不会自动加载这组工具。
+Agent 和 ReAct 学习示例共用 `tools::Tool`、`ToolRegistry` 与 `tools::filesystem`。`responses_react` 默认只注册计算器。需要文件工具时，通过 `responses_react_with_tools` 传入已绑定文件的注册表。
 
 ## Rust 模型调用
 
@@ -123,6 +123,7 @@ cargo run --manifest-path src-tauri/Cargo.toml --example agent_translate
 - `responses_text.rs`：调用 `response_text`，打印模型返回的原始文字。
 - `responses_web_search.rs` 演示联网查询 Rust 最新稳定版，打印回答及服务端返回的搜索来源（如有）。使用支持联网搜索的模型，例如 `qwen3.8-max` 或 `qwen3.8-flash`。模型会自行决定是否发起搜索。详见[百炼联网搜索文档](https://help.aliyun.com/zh/model-studio/web-search/)。
 - `responses_with_tools.rs` 演示计算器工具调用。
+- `responses_react.rs` 演示多轮工具调用，读取 `translation-source.txt` 并将译文保存到 `src-tauri/target/react-translations/<UUID>/result.txt`。
 - `responses_history.rs`：调用 `response_with_history` 连续对话两轮，使用 `InputItem::from` 将第一轮完整输出加入历史，再发送追问。运行：`cargo run --manifest-path src-tauri/Cargo.toml --example responses_history`。
 - `responses_structured.rs`：调用 `response_structured`，将 `ActionPlan` 打印为格式化 JSON；模型需支持 JSON Schema 结构化输出。
 - `responses_stream.rs`：调用 `response_stream`，分片通过 `responses_stream` target 的 tracing 事件连续输出，不添加日志前缀或额外换行，结束时统一补一个换行。

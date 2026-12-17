@@ -10,8 +10,8 @@ use tauri_agent_app_lib::{
         AgentRuntime, ModelRun, ModelTurn,
     },
     tools::{
-        Tool, ToolCall, ToolDefinition, ToolError, ToolOutput, ToolRegistry, ToolResult,
-        calculator::Calculator,
+        ResponsesTool, Tool, ToolCall, ToolDefinition, ToolError, ToolOutput, ToolRegistry,
+        ToolResult, calculator::Calculator,
     },
 };
 use tokio_util::sync::CancellationToken;
@@ -58,9 +58,9 @@ impl AgentModel for MockModel {
     fn start(
         &self,
         _: &AgentRequest,
-        tools: &[ToolDefinition],
+        tools: &ToolRegistry,
     ) -> Result<Box<dyn ModelRun>, AgentError> {
-        assert_eq!(tools[0].name, "calculator");
+        assert_eq!(tools.definitions()[0].name, "calculator");
         Ok(Box::new(MockRun {
             script: self.0,
             round: 0,
@@ -271,6 +271,9 @@ async fn rejects_invalid_batches_before_any_tool_runs() {
 }
 
 struct WaitingTool;
+
+impl ResponsesTool for WaitingTool {}
+
 #[async_trait::async_trait]
 impl Tool for WaitingTool {
     fn definition(&self) -> ToolDefinition {

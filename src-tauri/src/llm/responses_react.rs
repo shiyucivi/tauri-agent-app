@@ -3,20 +3,32 @@ use async_openai::{
     Client,
     config::OpenAIConfig,
     types::responses::{
-        EasyInputMessage, FunctionCallOutputItemParam, FunctionToolCall, IncludeEnum, InputItem,
-        Item, OutputItem, Response, Role, Tool,
+        EasyInputMessage, FunctionToolCall, IncludeEnum, InputItem, OutputItem, Response, Role,
     },
 };
 
-use super::{create_response, ensure_completed};
+use super::{create_response, ensure_completed, responses::tool_output_item};
 use crate::api_config::ApiConfig;
-use crate::tools::bulitin_tools_registry;
+use crate::tools::{ToolRegistry, calculator::Calculator};
 
+/// The default example grants no filesystem access.
 pub async fn responses_react(
     client: &Client<OpenAIConfig>,
     config: &ApiConfig,
     model: &str,
     message: &str,
+) -> Result<Response> {
+    let mut registry = ToolRegistry::new();
+    registry.register(Calculator)?;
+    responses_react_with_tools(client, config, model, message, &registry).await
+}
+
+pub async fn responses_react_with_tools(
+    client: &Client<OpenAIConfig>,
+    config: &ApiConfig,
+    model: &str,
+    message: &str,
+    registry: &ToolRegistry,
 ) -> Result<Response> {
     let text = message.trim();
 
@@ -29,19 +41,11 @@ pub async fn responses_react(
         }
         .into(),
     ];
-    let registry = bulitin_tools_registry();
-    let tools: Vec<Tool> = registry.values().filter_map(|t| match t.definition() {
-        Ok(def) => Some(def),
-        Err(e) => {
-            tracing::warn!("skip tool {}: {e}", t.name());
-            None
-        }
-    }).collect();
     let mut request = config
         .response_request(model, input.clone())?
         .include(vec![IncludeEnum::ReasoningEncryptedContent])
         .stream(false)
-        .tools(tools)
+        .tools(registry.responses_tools())
         .build()
         .context("Failed to build the model request.")?;
     let max_steps = 8;
@@ -65,34 +69,8 @@ pub async fn responses_react(
 
         input.extend(response.output.iter().cloned().map(InputItem::from));
         for call in calls {
-            let tool_call = registry
-                .get::<String>(&call.name);
-            let args_raw = &call.arguments;
-            let output: String = match tool_call {
-                Some(tool) => {
-                    let call_res = tool.execute(&args_raw).await;
-                    match call_res {
-                        Ok(res) => serde_json::to_string(&res)
-                            .unwrap_or("call output serialize falied".to_string()),
-                        Err(e) => e.to_string()
-                    }
-                },
-                None => {
-                    let msg = format!("tool execute error: {}", call.name);
-                    msg
-                }
-            };
-            input.push(
-                Item::FunctionCallOutput(FunctionCallOutputItemParam {
-                    call_id: Some((&call.call_id).to_string()),
-                    output: output.into(),
-                    id: None,
-                    status: None,
-                    name: None,
-                    namespace: None,
-                    caller: None,
-                }).into(),
-            );
+            let output = registry.execute(call.into()).await;
+            input.push(tool_output_item(output)?);
         }
         request.input = input.clone().into();
     }
@@ -148,6 +126,8 @@ mod tests {
             let requests = server.await.unwrap();
             assert_eq!(requests.len(), 8);
             for (index, (_, request)) in requests.iter().enumerate() {
+                assert_eq!(request["tools"].as_array().unwrap().len(), 1);
+                assert_eq!(request["tools"][0]["name"], "calculator");
                 let input = request["input"].as_array().unwrap();
                 assert_eq!(input.len(), 1 + 2 * index);
                 for (round, pair) in input[1..].chunks_exact(2).enumerate() {
