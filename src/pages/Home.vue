@@ -6,7 +6,7 @@ import UChatPrompt from "@nuxt/ui/components/ChatPrompt.vue";
 import UDropdownMenu from "@nuxt/ui/components/DropdownMenu.vue";
 import USelect from "@nuxt/ui/components/Select.vue";
 import type { DropdownMenuItem } from "@nuxt/ui";
-import { runAgent, type AgentProgress } from "../api/agent";
+import { runAgent, type AgentProgress, type ToolArguments } from "../api/agent";
 import { currentUser, signOut } from "../state/auth";
 
 defineOptions({ name: "Home" });
@@ -28,7 +28,12 @@ const toolStages = {
   toolCallReady: "ready",
   toolCallStarted: "running",
 } as const;
-type ToolProgress = { callId: string; name: string; status: keyof typeof toolLabels };
+type ToolProgress = {
+  callId: string;
+  name: string;
+  status: keyof typeof toolLabels;
+  parameters?: { values: ToolArguments; preview: boolean };
+};
 type Round = { number: number; content: string; tools: ToolProgress[] };
 type Reply = { role: "assistant"; rounds: Round[]; waiting: boolean; cancelled: boolean };
 const messages = ref<({ role: "user"; content: string } | Reply)[]>([]);
@@ -84,12 +89,18 @@ function updateReply(reply: Reply, event: AgentProgress) {
         ? (event.success ? "succeeded" : "failed")
         : toolStages[event.type];
       // Some providers only report calls in the completed response.
-      const tool = round.tools.find((item) => item.callId === event.callId);
-      if (tool) {
-        tool.name = event.name;
-        tool.status = status;
-      } else {
-        round.tools.push({ callId: event.callId, name: event.name, status });
+      let tool = round.tools.find((item) => item.callId === event.callId);
+      if (!tool) {
+        tool = { callId: event.callId, name: event.name, status };
+        round.tools.push(tool);
+      }
+      tool.name = event.name;
+      tool.status = status;
+      if ("arguments" in event) {
+        // Always replace the preview, even when the final arguments cannot be shown.
+        tool.parameters = event.arguments
+          ? { values: event.arguments, preview: event.type === "toolCallReady" }
+          : undefined;
       }
       break;
     }
@@ -222,14 +233,24 @@ async function scrollMessages() {
                 <div
                   v-for="tool in round.tools"
                   :key="tool.callId"
-                  class="my-2 flex w-fit max-w-full flex-wrap items-center gap-2 rounded-lg border border-default px-2.5 py-1.5 text-xs text-muted"
+                  class="my-2 w-fit max-w-full overflow-hidden rounded-lg border border-default text-xs text-muted"
                   :data-tool="tool.name"
                 >
-                  <span v-if="tool.status === 'generating' || tool.status === 'running'" aria-hidden="true" class="i-lucide-loader-circle size-4 shrink-0 motion-safe:animate-spin" />
-                  <span v-else-if="tool.status === 'ready'" aria-hidden="true" class="i-lucide-clock size-4 shrink-0" />
-                  <span v-else aria-hidden="true" class="size-4 shrink-0" :class="tool.name === 'calculator' ? 'i-lucide-calculator' : 'i-lucide-wrench'" />
-                  <span class="min-w-0 wrap-anywhere">{{ tool.name === "calculator" ? "计算器" : tool.name }}</span>
-                  <span :class="{ 'text-error': tool.status === 'failed', 'text-success': tool.status === 'succeeded' }">{{ toolLabels[tool.status] }}</span>
+                  <div class="flex flex-wrap items-center gap-2 px-2.5 py-1.5">
+                    <span v-if="tool.status === 'generating' || tool.status === 'running'" aria-hidden="true" class="i-lucide-loader-circle size-4 shrink-0 motion-safe:animate-spin" />
+                    <span v-else-if="tool.status === 'ready'" aria-hidden="true" class="i-lucide-clock size-4 shrink-0" />
+                    <span v-else aria-hidden="true" class="size-4 shrink-0" :class="tool.name === 'calculator' ? 'i-lucide-calculator' : 'i-lucide-wrench'" />
+                    <span class="min-w-0 wrap-anywhere">{{ tool.name }}</span>
+                    <span class="ms-auto" :class="{ 'text-error': tool.status === 'failed', 'text-success': tool.status === 'succeeded' }">{{ toolLabels[tool.status] }}</span>
+                  </div>
+                  <div v-if="tool.parameters" class="flex flex-wrap items-baseline gap-x-3 gap-y-1 border-t border-default bg-muted/40 px-2.5 py-2">
+                    <span>{{ tool.parameters.preview ? "参数预览" : "调用参数" }}</span>
+                    <dl class="flex min-w-0 flex-wrap gap-x-3 gap-y-1 font-mono">
+                      <div v-for="(value, key) in tool.parameters.values" :key="key" class="min-w-0 wrap-anywhere">
+                        <dt class="inline">{{ key }} = </dt><dd class="inline text-default">{{ value }}</dd>
+                      </div>
+                    </dl>
+                  </div>
                 </div>
               </div>
               <p v-if="message.waiting" class="text-sm leading-7 text-muted">正在思考…</p>

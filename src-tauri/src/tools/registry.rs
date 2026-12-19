@@ -34,6 +34,12 @@ impl ToolRegistry {
         self.tools.values().map(|tool| tool.definition()).collect()
     }
 
+    pub fn display_arguments(&self, call: &ToolCall) -> Option<serde_json::Value> {
+        let tool = self.get(&call.name)?;
+        let arguments = serde_json::from_str(&call.arguments).ok()?;
+        tool.display_arguments(&arguments)
+    }
+
     pub fn responses_tools(&self) -> Vec<OpenaiTool> {
         self.tools
             .values()

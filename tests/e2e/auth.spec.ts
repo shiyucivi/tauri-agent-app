@@ -120,7 +120,7 @@ async function mockTauriResponses(page: Page) {
           emit("toolCallGenerating", tool);
           if (args.message === "停止准备") return waitForStop();
           await advance();
-          emit("toolCallReady", tool);
+          emit("toolCallReady", { ...tool, arguments: { operator: "add", arg1: 2, arg2: 3 } });
           if (args.message === "准备后断流") {
             emit("runFailed", { error: "streamInterrupted" });
             callback({ index, end: true });
@@ -128,7 +128,7 @@ async function mockTauriResponses(page: Page) {
           }
           await advance();
           emit("roundCompleted", { round: 1, toolCalls: 1 });
-          emit("toolCallStarted", tool);
+          emit("toolCallStarted", { ...tool, arguments: { operator: "multiply", arg1: 2, arg2: 3 } });
           await advance();
           emit("toolCallFinished", { ...tool, success: true });
           emit("roundStarted", { round: 2 });
@@ -143,7 +143,12 @@ async function mockTauriResponses(page: Page) {
           emit("roundCompleted", { round: 1, toolCalls: 2 });
           for (const callId of ["a", "b"]) {
             const tool = { round: 1, name: "calculator", callId };
-            emit("toolCallStarted", tool);
+            emit("toolCallStarted", {
+              ...tool,
+              arguments: callId === "a"
+                ? { operator: "divide", arg1: -1.5, arg2: 0 }
+                : { operator: "multiply", arg1: 2, arg2: 3 },
+            });
             if (args.message === "停止计算") return waitForStop();
             emit("toolCallFinished", { ...tool, success: callId === "b" });
           }
@@ -210,14 +215,21 @@ test("a single tool row progresses before execution and settles on stop or inter
   await button.click();
   const tool = replies.first().locator('[data-tool="calculator"]');
   await expect(tool).toContainText("正在准备");
+  await expect(tool.locator("dl")).toHaveCount(0);
   await expect(replies.first()).not.toContainText("正在思考");
   await advance();
   await expect(tool).toContainText("等待执行");
+  await expect(tool).toContainText("参数预览");
+  await expect(tool.locator("dd")).toHaveText(["add", "2", "3"]);
   await advance();
   await expect(tool).toContainText("执行中");
+  await expect(tool).toContainText("调用参数");
+  await expect(tool.locator("dd")).toHaveText(["multiply", "2", "3"]);
   await advance();
   await expect(tool).toContainText("已完成");
   await expect(tool).toHaveCount(1);
+  await expect(tool.locator("dl > div")).toHaveText(["operator = multiply", "arg1 = 2", "arg2 = 3"]);
+  expect(await tool.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
   await expect(replies.first()).toContainText("结果是 6");
 
   await input.fill("停止准备");
@@ -231,6 +243,7 @@ test("a single tool row progresses before execution and settles on stop or inter
   await expect(replies.nth(2)).toContainText("正在准备");
   await advance();
   await expect(replies.nth(2).locator("[data-tool]")).toContainText("未执行");
+  await expect(replies.nth(2).locator("[data-tool]")).toContainText("参数预览");
   await expect(page.getByRole("alert")).toHaveText("模型连接中断");
 });
 
@@ -245,9 +258,10 @@ test("chat groups tools by round, reconciles the answer and stops running tools"
   await input.fill("计算");
   await send.click();
   await expect(replies.first().locator("p")).toHaveText(["先计算", "结果是 6"]);
-  await expect(replies.first().locator('[data-round="1"] [data-tool="calculator"]')).toHaveText([
-    /计算器\s*失败/, /计算器\s*已完成/,
-  ]);
+  const tools = replies.first().locator('[data-round="1"] [data-tool="calculator"]');
+  await expect(tools).toHaveText([/calculator\s*失败/, /calculator\s*已完成/]);
+  await expect(tools.nth(0).locator("dd")).toHaveText(["divide", "-1.5", "0"]);
+  await expect(tools.nth(1).locator("dd")).toHaveText(["multiply", "2", "3"]);
   await expect(replies.first().locator('[data-round="2"]')).toHaveText("结果是 6");
   await input.fill("停止计算");
   await send.click();

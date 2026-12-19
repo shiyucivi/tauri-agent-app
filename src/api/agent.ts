@@ -15,12 +15,14 @@ const errors = {
 };
 
 type ToolCall = { round: number; callId: string; name: string };
+export type ToolArguments = Record<string, unknown>;
 export type AgentProgress = { runId: string } & (
   | { type: "runStarted" }
   | { type: "roundStarted"; round: number }
   | { type: "textDelta"; round: number; content: string }
   | { type: "roundCompleted"; round: number; toolCalls: number }
-  | ({ type: "toolCallGenerating" | "toolCallReady" | "toolCallStarted" } & ToolCall)
+  | ({ type: "toolCallGenerating" } & ToolCall)
+  | ({ type: "toolCallReady" | "toolCallStarted"; arguments: ToolArguments | null } & ToolCall)
   | ({ type: "toolCallFinished"; success: boolean } & ToolCall)
 );
 type AgentEvent = AgentProgress | ({ runId: string } & (

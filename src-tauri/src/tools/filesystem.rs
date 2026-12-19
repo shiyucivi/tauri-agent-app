@@ -34,6 +34,10 @@ impl ResponsesTool for TextReader {}
 
 #[async_trait::async_trait]
 impl Tool for TextReader {
+    fn display_arguments(&self, arguments: &Value) -> Option<Value> {
+        (arguments["path"] == "source.txt").then(|| json!({"path": "source.txt"}))
+    }
+
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "text_reader".into(),
@@ -92,6 +96,10 @@ impl ResponsesTool for TextWriter {}
 
 #[async_trait::async_trait]
 impl Tool for TextWriter {
+    fn display_arguments(&self, arguments: &Value) -> Option<Value> {
+        (arguments["path"] == "result.txt").then(|| json!({"path": "result.txt"}))
+    }
+
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "text_writer".into(),

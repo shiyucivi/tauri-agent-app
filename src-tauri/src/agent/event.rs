@@ -1,7 +1,7 @@
 use super::AgentError;
 use uuid::Uuid;
 
-/// TextDelta contains model output. Tool arguments and results stay private.
+/// Only tool-approved argument fields are exposed. Results stay private.
 #[derive(Clone, Debug, serde::Serialize)]
 #[serde(
     tag = "type",
@@ -34,6 +34,7 @@ pub enum AgentEvent {
         round: usize,
         call_id: String,
         name: String,
+        arguments: Option<serde_json::Value>,
     },
     /// The model finished this round. Its requested tools have not run yet.
     RoundCompleted {
@@ -46,6 +47,7 @@ pub enum AgentEvent {
         round: usize,
         call_id: String,
         name: String,
+        arguments: Option<serde_json::Value>,
     },
     ToolCallFinished {
         run_id: Uuid,
@@ -77,9 +79,28 @@ pub struct TracingEventSink;
 
 impl AgentEventSink for TracingEventSink {
     fn emit(&self, event: AgentEvent) {
-        // A model may quote private file contents. Only explicit consumers display text.
-        if !matches!(event, AgentEvent::TextDelta { .. }) {
-            tracing::info!(?event, "Agent");
+        // Keep text and displayed arguments out of default logs.
+        match event {
+            AgentEvent::TextDelta { .. } => {}
+            AgentEvent::ToolCallReady {
+                run_id,
+                round,
+                call_id,
+                name,
+                ..
+            } => {
+                tracing::info!(%run_id, round, %call_id, %name, "ToolCallReady");
+            }
+            AgentEvent::ToolCallStarted {
+                run_id,
+                round,
+                call_id,
+                name,
+                ..
+            } => {
+                tracing::info!(%run_id, round, %call_id, %name, "ToolCallStarted");
+            }
+            _ => tracing::info!(?event, "Agent"),
         }
     }
 }

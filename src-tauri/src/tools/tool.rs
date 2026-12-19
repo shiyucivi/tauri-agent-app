@@ -41,6 +41,12 @@ pub enum ToolError {
 #[async_trait::async_trait]
 pub trait Tool: Send + Sync {
     fn definition(&self) -> ToolDefinition;
+
+    /// Opt in only the fields safe to show in the conversation.
+    fn display_arguments(&self, _arguments: &Value) -> Option<Value> {
+        None
+    }
+
     async fn execute(&self, arguments: Value) -> Result<ToolResult, ToolError>;
 }
 

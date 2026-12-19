@@ -93,6 +93,7 @@ async fn desktop_agent_streams_rounds_and_calculator_without_private_arguments()
     };
     let mut added = first["output"][1].clone();
     added["arguments"] = json!("");
+    let preview = json!({"operator":"add","arg1":2,"arg2":3});
     let (url, server) = fixtures::mock_responses(vec![
         sse(vec![
             chunk(json!("先计算")),
@@ -100,7 +101,7 @@ async fn desktop_agent_streams_rounds_and_calculator_without_private_arguments()
             json!({"type":"response.function_call_arguments.delta","output_index":1,
                    "item_id":"fc-test","delta":"private-fragment"}),
             json!({"type":"response.function_call_arguments.done","output_index":1,
-                   "item_id":"fc-test","arguments":"private-preview"}),
+                   "item_id":"fc-test","arguments":preview.to_string()}),
             json!({"type":"response.output_item.done","output_index":1,"item":first["output"][1]}),
             json!({"type":"response.completed","response":first}),
         ]),
@@ -141,13 +142,13 @@ async fn desktop_agent_streams_rounds_and_calculator_without_private_arguments()
             "runCompleted"
         ]
     );
-    for (index, kind) in [(3, "toolCallGenerating"), (4, "toolCallReady")] {
-        assert_eq!(
-            events[index],
-            json!({"type":kind,"runId":id,"round":1,
-            "callId":"call-test","name":"calculator"})
-        );
-    }
+    assert!(events[3].get("arguments").is_none());
+    assert_eq!(events[4]["arguments"], preview);
+    assert_eq!(
+        events[6]["arguments"],
+        json!({"operator":"multiply","arg1":2,"arg2":3})
+    );
+    assert_eq!(events[4]["callId"], events[6]["callId"]);
     assert!(!serde_json::to_string(&events).unwrap().contains("private"));
     assert_eq!(
         events[7],

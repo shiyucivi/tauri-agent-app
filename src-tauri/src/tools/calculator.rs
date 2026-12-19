@@ -1,6 +1,7 @@
 use super::{ResponsesTool, Tool, ToolDefinition, ToolError, ToolResult};
 use schemars::{JsonSchema, schema_for};
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
 #[derive(Debug, JsonSchema, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -25,7 +26,19 @@ impl Tool for Calculator {
         }
     }
 
-    async fn execute(&self, arguments: serde_json::Value) -> Result<ToolResult, ToolError> {
+    fn display_arguments(&self, arguments: &Value) -> Option<Value> {
+        let operator = arguments["operator"].as_str()?;
+        if !matches!(operator, "add" | "subtract" | "multiply" | "divide") {
+            return None;
+        }
+        Some(json!({
+            "operator": operator,
+            "arg1": arguments["arg1"].as_number()?,
+            "arg2": arguments["arg2"].as_number()?,
+        }))
+    }
+
+    async fn execute(&self, arguments: Value) -> Result<ToolResult, ToolError> {
         let args: CalculatorArgs =
             serde_json::from_value(arguments).map_err(|_| ToolError::InvalidArguments)?;
         let number = calculator(&args.operator, args.arg1, args.arg2).map_err(|_| {

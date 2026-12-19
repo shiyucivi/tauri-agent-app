@@ -2,6 +2,7 @@ use super::{
     AgentError, AgentEvent, AgentEventSink, AgentRequest, AgentResult, AgentRuntime, ModelEvent,
     ModelEventSink,
 };
+use crate::tools::ToolRegistry;
 use std::collections::HashSet;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -11,6 +12,7 @@ struct RoundEventSink<'a> {
     run_id: Uuid,
     round: usize,
     events: &'a dyn AgentEventSink,
+    tools: &'a ToolRegistry,
     cancellation: &'a CancellationToken,
 }
 
@@ -36,6 +38,7 @@ impl ModelEventSink for RoundEventSink<'_> {
             ModelEvent::ToolCallReady { call } => AgentEvent::ToolCallReady {
                 run_id,
                 round,
+                arguments: self.tools.display_arguments(&call),
                 call_id: call.call_id,
                 name: call.name,
             },
@@ -76,6 +79,7 @@ pub(super) async fn run(
             run_id,
             round,
             events,
+            tools: &runtime.tools,
             cancellation,
         };
         let turn = model.next(outputs, &round_events).await;
@@ -124,6 +128,7 @@ pub(super) async fn run(
                 round,
                 call_id: call.call_id.clone(),
                 name: name.clone(),
+                arguments: runtime.tools.display_arguments(&call),
             });
             check_active()?;
             let output = runtime.tools.execute(call).await;

@@ -108,7 +108,7 @@ cargo run --manifest-path src-tauri/Cargo.toml --example agent_translate
 ### 桌面端调用
 
 1. `Home.vue` 调用 `src/api/agent.ts` 的 `runAgent(model, message, onProgress, signal)`。每次发送创建独立的 Tauri Channel，调用 `agent_run`。Rust 复用桌面客户端和 `AgentRuntime`。
-2. `TauriEventSink` 实现 `AgentEventSink`，把事件按 camelCase 发送给当前窗口。聊天页按 `round` 组织内容，按 `callId` 更新工具状态。工具事件仅含标识、名称和执行状态，工具参数和返回值留在 Rust 内。
+2. `TauriEventSink` 实现 `AgentEventSink`，把事件按 camelCase 发送给当前窗口。聊天页按 `round` 组织内容，按 `callId` 更新工具状态和参数。工具通过 `Tool::display_arguments` 指定可展示的字段，默认不公开。计算器展示 `operator`、`arg1` 和 `arg2`，文件工具只公开授权的逻辑文件名。原始参数分片、文件正文和工具返回值不会通过工具事件发送，默认日志不记录参数。
 3. `runStarted` 表示任务已登记。点击停止或离开页面时，前端通过 `agent_cancel` 传入 `channelId`，Rust 按窗口和通道查找取消令牌。若提前点击停止，前端会在收到登记事件后立即发出取消请求。
 4. 成功时前端等待 `runCompleted` 和命令返回的最终答案，用答案校正最后一轮。取消和运行错误分别通过 `runCancelled` 和 `runFailed` 通知，命令返回 `null`。配置、模型选择或 IPC 错误由命令直接报告。
 
@@ -122,8 +122,8 @@ cargo run --manifest-path src-tauri/Cargo.toml --example agent_translate
 |---|---|---|
 | `response.output_item.added` 中出现函数调用 | `ToolCallGenerating` | 正在准备 |
 | `response.function_call_arguments.delta` | 参数分片仅交给 `ModelEventSink` | 保持正在准备 |
-| `response.function_call_arguments.done` 或函数调用的 `response.output_item.done` | `ToolCallReady`，每个调用只通知一次 | 等待执行 |
-| 整轮完成并通过调用校验，开始分发工具 | `ToolCallStarted` | 执行中 |
+| `response.function_call_arguments.done` 或函数调用的 `response.output_item.done` | `ToolCallReady`，每个调用只通知一次 | 等待执行，显示参数预览 |
+| 整轮完成并通过调用校验，开始分发工具 | `ToolCallStarted` | 执行中，使用实际调用参数替换预览 |
 | 工具返回结果 | `ToolCallFinished` | 已完成或失败 |
 
 适配器收到并校验 `response.completed` 后，Agent 发出 `RoundCompleted`，其中 `tool_calls` 是本轮请求的工具数量。AgentLoop 只按最终 `ModelTurn.tool_calls` 串行执行工具。服务若省略生成事件，页面会直接显示执行状态。生成期间断流，尚未执行的工具显示“未执行”。手动取消时，未结束的工具显示“已停止”。

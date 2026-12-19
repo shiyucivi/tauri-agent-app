@@ -6,6 +6,49 @@ use tauri_agent_app_lib::tools::{
 };
 
 #[test]
+fn displayed_arguments_exclude_raw_content_and_unknown_fields() {
+    let mut registry = ToolRegistry::new();
+    registry.register(Calculator).unwrap();
+    registry
+        .register(TextReader::new("private-input.txt"))
+        .unwrap();
+    registry
+        .register(TextWriter::new("private-output.txt"))
+        .unwrap();
+    let display = |name: &str, args: &str| {
+        registry.display_arguments(&ToolCall {
+            name: name.into(),
+            call_id: "id".into(),
+            arguments: args.into(),
+        })
+    };
+    assert_eq!(
+        display(
+            "calculator",
+            r#"{"operator":"divide","arg1":-1.5,"arg2":0,"secret":"private"}"#
+        ),
+        Some(json!({"operator":"divide","arg1":-1.5,"arg2":0}))
+    );
+    assert_eq!(display("calculator", "{"), None);
+    assert_eq!(display("unknown", r#"{"secret":"private"}"#), None);
+    assert_eq!(
+        display("text_reader", r#"{"path":"source.txt"}"#),
+        Some(json!({"path":"source.txt"}))
+    );
+    assert_eq!(
+        display(
+            "text_writer",
+            r#"{"path":"result.txt","content":"private"}"#
+        ),
+        Some(json!({"path":"result.txt"}))
+    );
+    assert_eq!(
+        display("text_writer", r#"{"path":"private-output.txt"}"#),
+        None
+    );
+}
+
+#[test]
 fn responses_definitions_match_each_concrete_tool_and_omit_local_paths() {
     let reader = TextReader::new("private-input.txt");
     let writer = TextWriter::new("private-output.txt");
