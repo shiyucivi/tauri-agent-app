@@ -1,7 +1,11 @@
-use super::{AgentError, AgentModel, AgentRequest, ModelRun, ModelTurn};
+mod stream;
+
+use super::{
+    AgentError, AgentModel, AgentRequest, ModelEvent, ModelEventSink, ModelRun, ModelTurn,
+};
 use crate::{
     api_config::ApiConfig,
-    llm::{create_response, ensure_completed, responses::tool_output_item},
+    llm::responses::tool_output_item,
     tools::{ToolOutput, ToolRegistry},
 };
 use async_openai::{
@@ -53,7 +57,11 @@ impl AgentModel for ResponsesAdapter {
 
 #[async_trait::async_trait]
 impl ModelRun for ResponsesRun {
-    async fn next(&mut self, outputs: Vec<ToolOutput>) -> Result<ModelTurn, AgentError> {
+    async fn next(
+        &mut self,
+        outputs: Vec<ToolOutput>,
+        events: &dyn ModelEventSink,
+    ) -> Result<ModelTurn, AgentError> {
         for output in outputs {
             self.history
                 .push(tool_output_item(output).map_err(|_| AgentError::Protocol)?);
@@ -68,13 +76,10 @@ impl ModelRun for ResponsesRun {
         }
         let request = request
             .include(vec![IncludeEnum::ReasoningEncryptedContent])
-            .stream(false)
+            .stream(true)
             .build()
             .map_err(|_| AgentError::RequestBuild)?;
-        let response = create_response(&self.adapter.client, request)
-            .await
-            .map_err(|_| AgentError::ModelRequest)?;
-        ensure_completed(&response).map_err(|_| AgentError::Incomplete)?;
+        let (response, streamed) = stream::receive(&self.adapter.client, request, events).await?;
         let mut tool_calls = Vec::new();
         for item in &response.output {
             match item {
@@ -90,7 +95,18 @@ impl ModelRun for ResponsesRun {
                 _ => {}
             }
         }
-        let text = response.output_text();
+        let mut text = response.output_text();
+        // Some compatible providers send only the completed text or only deltas.
+        // A completion is still mandatory, and already displayed text is never replayed.
+        if let Some(full) = text.as_deref().filter(|s| !s.is_empty()) {
+            if let Some(rest) = full.strip_prefix(&streamed).filter(|s| !s.is_empty()) {
+                events.emit(ModelEvent::TextDelta {
+                    content: rest.to_owned(),
+                });
+            }
+        } else if !streamed.is_empty() {
+            text = Some(streamed);
+        }
         // store=false requires replaying every output item, including encrypted reasoning.
         self.history
             .extend(response.output.into_iter().map(InputItem::from));

@@ -1,4 +1,4 @@
-//! One independent, non-streaming agent task per AgentRuntime::run.
+//! One independent task per AgentRuntime::run, with per-round text and tool progress.
 mod agent_loop;
 mod error;
 mod event;
@@ -9,7 +9,7 @@ mod types;
 
 pub use error::AgentError;
 pub use event::{AgentEvent, AgentEventSink, TracingEventSink};
-pub use model::{AgentModel, ModelRun, ModelTurn};
+pub use model::{AgentModel, ModelEvent, ModelEventSink, ModelRun, ModelTurn};
 pub use responses::ResponsesAdapter;
 pub use runtime::AgentRuntime;
 pub use types::{AgentConfig, AgentRequest, AgentResult};

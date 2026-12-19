@@ -1,8 +1,9 @@
 use serde_json::{Value, json};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tauri_agent_app_lib::{
     agent::{
-        AgentConfig, AgentError, AgentRequest, AgentRuntime, ResponsesAdapter, TracingEventSink,
+        AgentConfig, AgentError, AgentEvent, AgentEventSink, AgentModel, AgentRequest,
+        AgentRuntime, ModelEvent, ModelEventSink, ResponsesAdapter, TracingEventSink,
     },
     api_config::ApiConfig,
     llm::responses_react::responses_react_with_tools,
@@ -36,6 +37,35 @@ fn ok(body: Value) -> (String, String, String) {
     ("200 OK".into(), "application/json".into(), body.to_string())
 }
 
+#[derive(Default)]
+struct Events(Mutex<Vec<AgentEvent>>);
+
+impl AgentEventSink for Events {
+    fn emit(&self, event: AgentEvent) {
+        self.0.lock().unwrap().push(event);
+    }
+}
+
+fn sse(events: Vec<Value>) -> (String, String, String) {
+    let mut body = String::new();
+    for (index, mut event) in events.into_iter().enumerate() {
+        event["sequence_number"] = json!(index + 1);
+        body.push_str(&format!("data: {event}\n\n"));
+    }
+    ("200 OK".into(), "text/event-stream".into(), body)
+}
+
+fn delta(text: &str) -> Value {
+    json!({
+        "type": "response.output_text.delta", "output_index": 0,
+        "content_index": 0, "item_id": "msg-test", "delta": text
+    })
+}
+
+fn completed(body: Value) -> Value {
+    json!({"type":"response.completed", "response":body})
+}
+
 fn call(id: &str, name: &str, args: Value) -> Value {
     json!({
         "type": "function_call", "id": format!("fc-{id}"),
@@ -66,40 +96,60 @@ async fn replays_complete_outputs_pairs_calls_and_starts_fresh_on_reuse() {
     ));
     items.push(call("b", "unregistered", json!({})));
     let (url, server) = mock_responses(vec![
-        ok(first.clone()),
-        ok(response(json!("6"))),
-        ok(response(json!("Hi"))),
+        sse(vec![
+            delta("Work"),
+            delta("ing"),
+            json!({"type":"response.function_call_arguments.delta", "output_index":2,
+                   "item_id":"fc-a", "delta":"{partial"}),
+            completed(first.clone()),
+        ]),
+        sse(vec![delta("6"), completed(response(json!("6")))]),
+        sse(vec![completed(response(json!("Hi")))]),
     ])
     .await;
     let mut tools = ToolRegistry::new();
     tools.register(Calculator).unwrap();
     let runtime = runtime(url, tools);
+    let events = Events::default();
     let result = runtime
-        .run(
-            request("calculate"),
-            CancellationToken::new(),
-            &TracingEventSink,
-        )
+        .run(request("calculate"), CancellationToken::new(), &events)
         .await
         .unwrap();
     assert_eq!(result.answer, "6");
     assert_eq!((result.rounds, result.tool_calls), (2, 2));
+    use AgentEvent::*;
+    let events = events.0.into_inner().unwrap();
+    assert!(
+        matches!(events.as_slice(), [
+        RunStarted { .. }, RoundStarted { round: 1, .. },
+        TextDelta { run_id, round: 1, content: a },
+        TextDelta { round: 1, content: b, .. },
+        RoundCompleted { round: 1, tool_calls: 2, .. },
+        ToolCallStarted { .. }, ToolCallFinished { success: true, .. },
+        ToolCallStarted { .. }, ToolCallFinished { success: false, .. },
+        RoundStarted { round: 2, .. },
+        TextDelta { round: 2, content: answer, .. },
+        RoundCompleted { round: 2, tool_calls: 0, .. },
+        RunCompleted { .. },
+    ] if *run_id == result.run_id && a == "Work" && b == "ing" && answer == "6"),
+        "{events:?}"
+    );
+    let events = Events::default();
     let second = runtime
-        .run(
-            request("hello"),
-            CancellationToken::new(),
-            &TracingEventSink,
-        )
+        .run(request("hello"), CancellationToken::new(), &events)
         .await
         .unwrap();
     assert_ne!(result.run_id, second.run_id);
+    let events = events.0.into_inner().unwrap();
+    assert!(matches!(&events[2], TextDelta {run_id, round: 1, content}
+        if *run_id == second.run_id && content == "Hi"));
     assert_eq!((second.rounds, second.tool_calls), (1, 0));
     let requests = server.await.unwrap();
     for (_, req) in &requests {
         assert_eq!(req["model"], "test-model");
         assert_eq!(req["instructions"], "Answer in Chinese");
         assert_eq!(req["store"], false);
-        assert_eq!(req["stream"], false);
+        assert_eq!(req["stream"], true);
         assert_eq!(req["include"], json!(["reasoning.encrypted_content"]));
         assert_eq!(req["tools"][0]["name"], "calculator");
         assert!(req.get("previous_response_id").is_none());
@@ -112,6 +162,174 @@ async fn replays_complete_outputs_pairs_calls_and_starts_fresh_on_reuse() {
     let fresh = &requests[2].1["input"];
     assert_eq!(fresh.as_array().unwrap().len(), 1);
     assert_eq!(fresh[0]["content"], "hello");
+}
+
+#[tokio::test]
+async fn interleaved_previews_track_call_ids_and_only_completed_calls_enter_the_turn() {
+    #[derive(Default)]
+    struct PreviewEvents(Mutex<Vec<ModelEvent>>);
+    impl ModelEventSink for PreviewEvents {
+        fn emit(&self, event: ModelEvent) {
+            self.0.lock().unwrap().push(event);
+        }
+    }
+    let added = |index: u32, id: &str| {
+        let mut item = call(id, "calculator", json!({}));
+        item["arguments"] = json!("");
+        json!({"type":"response.output_item.added","output_index":index,"item":item})
+    };
+    let (url, server) = mock_responses(vec![sse(vec![
+        added(0, "a"),
+        added(1, "b"),
+        json!({"type":"response.function_call_arguments.delta","output_index":1,"item_id":"fc-b","delta":"B"}),
+        json!({"type":"response.function_call_arguments.delta","output_index":0,"item_id":"fc-a","delta":"A"}),
+        json!({"type":"response.function_call_arguments.done","output_index":1,"item_id":"fc-b","arguments":"{}"}),
+        json!({"type":"response.output_item.done","output_index":1,"item":call("b","calculator",json!({}))}),
+        json!({"type":"response.output_item.done","output_index":0,"item":call("a","calculator",json!({}))}),
+        completed(response(json!("final"))),
+    ])]).await;
+    let api = config(url);
+    let adapter = ResponsesAdapter::new(api.create_client().unwrap(), api);
+    let mut tools = ToolRegistry::new();
+    tools.register(Calculator).unwrap();
+    let mut model = adapter.start(&request("preview"), &tools).unwrap();
+    let events = PreviewEvents::default();
+    let turn = model.next(vec![], &events).await.unwrap();
+    assert!(turn.tool_calls.is_empty());
+    use ModelEvent::*;
+    assert!(matches!(events.0.into_inner().unwrap().as_slice(), [
+        ToolCallStarted {call_id: first, ..}, ToolCallStarted {call_id: second, ..},
+        ToolCallArgumentsDelta {call_id: b, delta: db}, ToolCallArgumentsDelta {call_id: a, delta: da},
+        ToolCallReady {call: rb}, ToolCallReady {call: ra}, TextDelta {..}
+    ] if first == "a" && second == "b" && b == "b" && db == "B" && a == "a" && da == "A"
+        && rb.call_id == "b" && ra.call_id == "a"));
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn disconnect_after_a_tool_item_never_dispatches_the_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let destination = dir.path().join("must-not-exist");
+    let mut tools = ToolRegistry::new();
+    tools.register(TextWriter::new(&destination)).unwrap();
+    let item = call(
+        "write",
+        "text_writer",
+        json!({"path":"result.txt", "content":"private"}),
+    );
+    let (url, server) = mock_responses(vec![sse(vec![
+        delta("准备写入"),
+        json!({"type":"response.output_item.done", "output_index":1, "item":item}),
+    ])])
+    .await;
+    let events = Events::default();
+    let result = runtime(url, tools)
+        .run(request("write"), CancellationToken::new(), &events)
+        .await;
+    assert_eq!(result.unwrap_err(), AgentError::StreamInterrupted);
+    assert!(!destination.exists());
+    assert!(matches!(
+        events.0.into_inner().unwrap().as_slice(),
+        [
+            AgentEvent::RunStarted { .. },
+            AgentEvent::RoundStarted { .. },
+            AgentEvent::TextDelta { .. },
+            AgentEvent::ToolCallReady { call_id, name, .. },
+            AgentEvent::RunFailed {
+                error: AgentError::StreamInterrupted,
+                ..
+            }
+        ] if call_id == "write" && name == "text_writer"
+    ));
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn first_delta_arrives_before_completion_and_cancellation_closes_the_connection() {
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
+    struct CancelOnText {
+        token: CancellationToken,
+        events: Events,
+    }
+    impl AgentEventSink for CancelOnText {
+        fn emit(&self, event: AgentEvent) {
+            if matches!(event, AgentEvent::TextDelta { .. }) {
+                self.token.cancel();
+            }
+            self.events.emit(event);
+        }
+    }
+
+    // Only the test has a watchdog. The server never sends response.completed.
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let server = async {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            socket.read_exact(&mut [0u8; 1]).await.unwrap();
+            let (_, _, body) = sse(vec![delta("首段")]);
+            let headers = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n",
+                body.len() + 100,
+            );
+            socket.write_all(headers.as_bytes()).await.unwrap();
+            socket.write_all(body.as_bytes()).await.unwrap();
+            socket.read_to_end(&mut Vec::new()).await.unwrap();
+        };
+        let sink = CancelOnText {
+            token: CancellationToken::new(),
+            events: Events::default(),
+        };
+        let runtime = runtime(url, ToolRegistry::new());
+        let run = runtime.run(request("hello"), sink.token.clone(), &sink);
+        let (result, ()) = tokio::join!(run, server);
+        assert_eq!(result.unwrap_err(), AgentError::Cancelled);
+        assert!(matches!(sink.events.0.into_inner().unwrap().as_slice(), [
+            AgentEvent::RunStarted { .. }, AgentEvent::RoundStarted { .. },
+            AgentEvent::TextDelta { content, .. }, AgentEvent::RunCancelled { .. }
+        ] if content == "首段"));
+    })
+    .await
+    .expect("the first delta should trigger cancellation and close the idle server connection");
+}
+
+#[tokio::test]
+async fn preserves_whitespace_and_never_repeats_the_final_text() {
+    for last in [Value::Null, json!("你好 世界"), json!("你好 世界！")] {
+        let expected = last.as_str().unwrap_or("你好 世界");
+        let (url, server) = mock_responses(vec![sse(vec![
+            delta("你好"),
+            delta(""),
+            delta(" "),
+            delta("世界"),
+            completed(response(last.clone())),
+        ])])
+        .await;
+        let events = Events::default();
+        let result = runtime(url, ToolRegistry::new())
+            .run(request("hello"), CancellationToken::new(), &events)
+            .await
+            .unwrap();
+        assert_eq!(result.answer, expected);
+        let text: String = events
+            .0
+            .into_inner()
+            .unwrap()
+            .into_iter()
+            .filter_map(|e| match e {
+                AgentEvent::TextDelta { content, .. } => {
+                    assert!(!content.is_empty());
+                    Some(content)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(text, expected);
+        server.await.unwrap();
+    }
 }
 
 #[tokio::test]
@@ -169,8 +387,16 @@ async fn translation_replays_the_read_then_writes_only_to_the_authorized_file() 
         "text_writer",
         json!({"path":"result.txt","content":"你好"})
     )]);
-    let (url, server) =
-        mock_responses(vec![ok(read), ok(write), ok(response(json!("完成")))]).await;
+    let (url, server) = mock_responses(vec![
+        sse(vec![completed(read)]),
+        sse(vec![completed(write)]),
+        sse(vec![
+            delta("完"),
+            delta("成"),
+            completed(response(json!("完成"))),
+        ]),
+    ])
+    .await;
     let result = runtime(url, tools)
         .run(
             request("translate"),
@@ -201,24 +427,58 @@ async fn refuses_incomplete_or_failed_responses_without_executing_calls() {
     refusal["output"][0]["content"] = json!([{"type":"refusal", "refusal":"declined"}]);
     let mut incomplete = response(json!("partial"));
     incomplete["status"] = json!("incomplete");
-    for (status, body, expected) in [
-        ("200 OK", refusal, AgentError::Refused),
-        ("200 OK", incomplete, AgentError::Incomplete),
+    let mut failed = response(Value::Null);
+    failed["status"] = json!("failed");
+    for (terminal, expected) in [
+        (completed(refusal), AgentError::Refused),
+        (completed(incomplete.clone()), AgentError::Incomplete),
         (
-            "400 Bad Request",
-            json!({"error":{"message":"bad request","type":"invalid_request_error"}}),
+            json!({"type":"response.incomplete","response":incomplete}),
+            AgentError::Incomplete,
+        ),
+        (
+            json!({"type":"response.failed","response":failed}),
             AgentError::ModelRequest,
         ),
+        (
+            json!({"type":"error","code":"server_error","message":"private"}),
+            AgentError::ModelRequest,
+        ),
+        (
+            json!({"type":"response.refusal.delta","item_id":"msg-test","output_index":0,"content_index":0,"delta":"private"}),
+            AgentError::Refused,
+        ),
+        (
+            json!({"type":"response.output_text.delta"}),
+            AgentError::Protocol,
+        ),
     ] {
-        let (url, server) = mock_api(status, body).await;
+        let (url, server) = mock_responses(vec![sse(vec![delta("部分"), terminal])]).await;
+        let events = Events::default();
         let result = runtime(url, ToolRegistry::new())
-            .run(
-                request("hello"),
-                CancellationToken::new(),
-                &TracingEventSink,
-            )
+            .run(request("hello"), CancellationToken::new(), &events)
             .await;
         assert_eq!(result.unwrap_err(), expected);
+        let events = events.0.into_inner().unwrap();
+        assert!(matches!(events.as_slice(), [
+            AgentEvent::RunStarted { .. }, AgentEvent::RoundStarted { .. },
+            AgentEvent::TextDelta { .. }, AgentEvent::RunFailed { error, .. }
+        ] if *error == expected));
         server.await.unwrap();
     }
+
+    let (url, server) = mock_api(
+        "400 Bad Request",
+        json!({"error":{"message":"bad request","type":"invalid_request_error"}}),
+    )
+    .await;
+    let result = runtime(url, ToolRegistry::new())
+        .run(
+            request("hello"),
+            CancellationToken::new(),
+            &TracingEventSink,
+        )
+        .await;
+    assert_eq!(result.unwrap_err(), AgentError::ModelRequest);
+    server.await.unwrap();
 }

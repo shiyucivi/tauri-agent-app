@@ -1,8 +1,48 @@
-use super::{AgentError, AgentEvent, AgentEventSink, AgentRequest, AgentResult, AgentRuntime};
+use super::{
+    AgentError, AgentEvent, AgentEventSink, AgentRequest, AgentResult, AgentRuntime, ModelEvent,
+    ModelEventSink,
+};
 use std::collections::HashSet;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
+
+struct RoundEventSink<'a> {
+    run_id: Uuid,
+    round: usize,
+    events: &'a dyn AgentEventSink,
+    cancellation: &'a CancellationToken,
+}
+
+impl ModelEventSink for RoundEventSink<'_> {
+    fn emit(&self, event: ModelEvent) {
+        if self.cancellation.is_cancelled() {
+            return;
+        }
+        let run_id = self.run_id;
+        let round = self.round;
+        self.events.emit(match event {
+            ModelEvent::TextDelta { content } if !content.is_empty() => AgentEvent::TextDelta {
+                run_id,
+                round,
+                content,
+            },
+            ModelEvent::ToolCallStarted { call_id, name } => AgentEvent::ToolCallGenerating {
+                run_id,
+                round,
+                call_id,
+                name,
+            },
+            ModelEvent::ToolCallReady { call } => AgentEvent::ToolCallReady {
+                run_id,
+                round,
+                call_id: call.call_id,
+                name: call.name,
+            },
+            ModelEvent::TextDelta { .. } | ModelEvent::ToolCallArgumentsDelta { .. } => return,
+        });
+    }
+}
 
 pub(super) async fn run(
     runtime: &AgentRuntime,
@@ -32,7 +72,20 @@ pub(super) async fn run(
         check_active()?;
         events.emit(AgentEvent::RoundStarted { run_id, round });
         check_active()?;
-        let turn = model.next(outputs).await?;
+        let round_events = RoundEventSink {
+            run_id,
+            round,
+            events,
+            cancellation,
+        };
+        let turn = model.next(outputs, &round_events).await;
+        check_active()?;
+        let turn = turn?;
+        events.emit(AgentEvent::RoundCompleted {
+            run_id,
+            round,
+            tool_calls: turn.tool_calls.len(),
+        });
         check_active()?;
         if turn.tool_calls.is_empty() {
             let answer = turn

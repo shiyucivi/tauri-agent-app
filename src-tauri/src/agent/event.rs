@@ -1,8 +1,13 @@
 use super::AgentError;
 use uuid::Uuid;
 
-/// Metadata only. Arguments, answers and tool outputs can contain private file contents.
-#[derive(Clone, Debug)]
+/// TextDelta contains model output. Tool arguments and results stay private.
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum AgentEvent {
     RunStarted {
         run_id: Uuid,
@@ -10,6 +15,31 @@ pub enum AgentEvent {
     RoundStarted {
         run_id: Uuid,
         round: usize,
+    },
+    TextDelta {
+        run_id: Uuid,
+        round: usize,
+        content: String,
+    },
+    /// The model is generating the arguments for a potential call.
+    ToolCallGenerating {
+        run_id: Uuid,
+        round: usize,
+        call_id: String,
+        name: String,
+    },
+    /// Arguments have arrived. Execution still requires a completed, validated turn.
+    ToolCallReady {
+        run_id: Uuid,
+        round: usize,
+        call_id: String,
+        name: String,
+    },
+    /// The model finished this round. Its requested tools have not run yet.
+    RoundCompleted {
+        run_id: Uuid,
+        round: usize,
+        tool_calls: usize,
     },
     ToolCallStarted {
         run_id: Uuid,
@@ -47,6 +77,9 @@ pub struct TracingEventSink;
 
 impl AgentEventSink for TracingEventSink {
     fn emit(&self, event: AgentEvent) {
-        tracing::info!(?event, "Agent");
+        // A model may quote private file contents. Only explicit consumers display text.
+        if !matches!(event, AgentEvent::TextDelta { .. }) {
+            tracing::info!(?event, "Agent");
+        }
     }
 }

@@ -16,6 +16,8 @@ pub fn run() {
             api_config::ApiConfig::for_desktop(),
         ))
         .invoke_handler(tauri::generate_handler![
+            commands::agent_run,
+            commands::agent_cancel,
             commands::response_text,
             commands::response_stream,
             commands::cancel_response_stream

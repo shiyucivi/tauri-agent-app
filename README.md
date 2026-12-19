@@ -2,13 +2,15 @@
 
 简单的 AI Agent 对话界面，使用 Tauri 2、Vue 3、Nuxt UI 4、Tailwind CSS 4、Vite、TypeScript 和 Rust。
 
-在桌面 App 登录后，输入消息并点击“发送”或按 Enter。Rust 通过 Responses API 请求模型，前端实时显示文字分片。等待首个分片时显示“正在思考…”。生成期间点击同一个按钮上的“停止”即可取消。已收到的回复会保留，消息底部会显示“已停止输出”。连接异常时保留已有回复并显示错误。Shift + Enter 换行。每次请求只包含本条用户消息。
+在桌面 App 登录后，输入消息并点击“发送”或按 Enter，Shift + Enter 换行。每次发送都会启动一个独立的 Agent 任务。聊天页按轮次显示流式文字和工具执行状态。点击“停止”可取消任务，保留已收到的内容。连接异常时页面会提示错误。
+
+试试输入“请使用计算器，先计算 123 × 456，再把结果除以 12”。模型可以自行决定是否调用工具。桌面端目前只注册计算器，文件读写需在 Rust 中预先授权，可使用下方的翻译示例体验。
 
 Hash 路由使用 `/#/login` 和 `/#/`。旧的 `/#/settings` 链接会回到聊天页，未登录时先进入登录页。刷新或重启应用需要重新登录，退出登录会清除当前对话和草稿。
 
 ## 桌面模型配置
 
-填写 `src-tauri/src/model_constants.local.rs` 中的 `OPENAI_BASE_URL` 和 `OPENAI_API_KEY`。如该文件不存在，将 `src-tauri/src/model_constants.rs` 复制为 `model_constants.local.rs`。根地址须支持 Responses API 和所选模型。无密钥的本地服务可将 `OPENAI_API_KEY` 留空。
+填写 `src-tauri/src/model_constants.local.rs` 中的 `OPENAI_BASE_URL` 和 `OPENAI_API_KEY`。如该文件不存在，将 `src-tauri/src/model_constants.rs` 复制为 `model_constants.local.rs`。服务和所选模型须支持 Responses API 流式响应及函数调用。无密钥的本地服务可将 `OPENAI_API_KEY` 留空。
 
 在聊天输入框左下角选择 `qwen3.8-flash` 或 `qwen3.8-max`。默认使用 `qwen3.8-flash`，每次发送都会把当前选择传给 Rust。
 
@@ -81,25 +83,50 @@ cargo test --manifest-path src-tauri/Cargo.toml
 cargo check --manifest-path src-tauri/Cargo.toml --examples
 ```
 
-如需调用真实模型，按下文「Rust 示例」配置 `src-tauri/.env`，选择支持 Responses 函数调用的模型。以下命令会向该模型发送任务，翻译示例还会发送样例文件正文。
+如需调用真实模型，按下文「Rust 示例」配置 `src-tauri/.env`，选择支持 Responses 流式响应和函数调用的模型。以下命令会向该模型发送任务，翻译示例还会发送样例文件正文。
 
 ```powershell
+cargo run --manifest-path src-tauri/Cargo.toml --example agent_stream
 cargo run --manifest-path src-tauri/Cargo.toml --example agent_calculator
 cargo run --manifest-path src-tauri/Cargo.toml --example agent_translate
 ```
 
+- `agent_stream` 实时输出各轮文字和工具状态，只注册计算器。可在命令末尾追加 `-- "请用计算器求 123 × 456"` 自定义任务。该示例直接展示分片，结束时不会重复打印最终答案。
 - 计算示例先求和再乘以 19，预期结果为 8018。示例检查至少两次成功的计算器调用。
 - 翻译示例读取 `src-tauri/examples/translation-source.txt`，依次检查读取、写入成功并验证译文非空。每次运行的输出保存到 `src-tauri/target/agent-translations/<UUID>/result.txt`，完成后打印路径。
 
 ### 运行与扩展
 
-入口位于 `src-tauri/src/agent.rs`。参考 `examples/common/agent.rs`，将模型适配器、显式注册的工具和 `AgentConfig` 传入 `AgentRuntime::new`，再调用 `run(request, cancellation, events)`。一次运行只处理一条用户指令，可以内部多轮调用工具。运行结束后释放历史，桌面聊天仍沿用现有文本流。
+入口位于 `src-tauri/src/agent.rs`。参考 `examples/common/agent.rs`，将模型适配器、显式注册的工具和 `AgentConfig` 传入 `AgentRuntime::new`，再调用 `run(request, cancellation, events)`。一次运行只处理一条用户指令，可以内部多轮调用工具。运行结束后释放历史，下一次发送不会携带之前的对话。
 
-1. `AgentModel::start` 为每个任务创建独立的 `ModelRun`。替换模型时实现这两个接口。现有 `ResponsesAdapter` 使用非流式请求，在 `store: false` 下回放完整输出和按 `call_id` 对应的工具结果。
+1. `AgentModel::start` 为每个任务创建独立的 `ModelRun`。`ModelRun::next(outputs, events)` 通过 `ModelEventSink` 发送文本增量和工具调用生成进度，返回完整的 `ModelTurn`。`ResponsesAdapter` 使用 `stream: true` 和 `store: false`，每轮回放完整的模型输出及按 `call_id` 对应的工具结果。
 2. 在工具文件中实现 `Tool` 的 `definition` 和 `execute`，再用 `impl ResponsesTool for Calculator {}` 这样的声明启用 Responses API 支持。`ResponsesTool: Tool` 要求实现者具备基础工具能力。默认的 `responses_tool()` 直接用通用定义构建 API 工具，特殊工具可重写此方法。`ToolRegistry::register` 只接受实现了 `ResponsesTool` 的工具。Agent 和 ReAct 通过 `responses_tools()` 获取定义，按模型返回顺序串行执行工具，并将失败结果回传给模型。
 3. 通过 `AgentEventSink` 接收运行、轮次和工具事件。`TracingEventSink` 只记录事件元数据。调用方可克隆 `CancellationToken` 并调用 `cancel()` 停止任务。取消不会回滚已发起的文件操作，写入中断时请检查目标文件。
 
 默认最多请求模型 8 轮、调用工具 16 次。最后一轮只接受最终答案。应用对 Agent 任务、工具执行和模型请求均不设超时。若模型或工具一直没有响应，任务会持续等待，直到调用方主动取消或底层连接报错。
+
+### 桌面端调用
+
+1. `Home.vue` 调用 `src/api/agent.ts` 的 `runAgent(model, message, onProgress, signal)`。每次发送创建独立的 Tauri Channel，调用 `agent_run`。Rust 复用桌面客户端和 `AgentRuntime`。
+2. `TauriEventSink` 实现 `AgentEventSink`，把事件按 camelCase 发送给当前窗口。聊天页按 `round` 组织内容，按 `callId` 更新工具状态。工具事件仅含标识、名称和执行状态，工具参数和返回值留在 Rust 内。
+3. `runStarted` 表示任务已登记。点击停止或离开页面时，前端通过 `agent_cancel` 传入 `channelId`，Rust 按窗口和通道查找取消令牌。若提前点击停止，前端会在收到登记事件后立即发出取消请求。
+4. 成功时前端等待 `runCompleted` 和命令返回的最终答案，用答案校正最后一轮。取消和运行错误分别通过 `runCancelled` 和 `runFailed` 通知，命令返回 `null`。配置、模型选择或 IPC 错误由命令直接报告。
+
+### 流式事件
+
+每轮从 `RoundStarted` 开始，接收零到多个 `TextDelta`。调用方按 `run_id` 和 `round` 分组、按到达顺序拼接 `content`，保留空格和换行。只有显式处理 `TextDelta` 的接收器才会显示正文。最终以 `AgentResult.answer` 为准，避免将其再次追加到已显示的文字。
+
+工具调用按轮次和 `call_id` 更新同一条记录。模型层的 `ToolCallStarted` 表示开始生成调用，Agent 层的同名事件表示开始执行。
+
+| 模型流或执行阶段 | Agent 事件 | 页面状态 |
+|---|---|---|
+| `response.output_item.added` 中出现函数调用 | `ToolCallGenerating` | 正在准备 |
+| `response.function_call_arguments.delta` | 参数分片仅交给 `ModelEventSink` | 保持正在准备 |
+| `response.function_call_arguments.done` 或函数调用的 `response.output_item.done` | `ToolCallReady`，每个调用只通知一次 | 等待执行 |
+| 整轮完成并通过调用校验，开始分发工具 | `ToolCallStarted` | 执行中 |
+| 工具返回结果 | `ToolCallFinished` | 已完成或失败 |
+
+适配器收到并校验 `response.completed` 后，Agent 发出 `RoundCompleted`，其中 `tool_calls` 是本轮请求的工具数量。AgentLoop 只按最终 `ModelTurn.tool_calls` 串行执行工具。服务若省略生成事件，页面会直接显示执行状态。生成期间断流，尚未执行的工具显示“未执行”。手动取消时，未结束的工具显示“已停止”。
 
 ### 文件授权
 
@@ -190,7 +217,7 @@ npm run tauri build
 - `src/App.vue`：应用外壳和顶层 RouterView，登录状态变化时触发路由跳转。
 - `src/router.ts`：Hash 路由、登录守卫和登录后的目标页面。
 - `src/state/auth.ts`：共享的内存鉴权状态和登录、退出操作。
-- `src/api/`：统一管理接口请求；`auth.ts` 封装登录服务 HTTP 请求，`response-stream.ts` 封装 Tauri 流式模型调用。页面通过这里的模块调用接口。
+- `src/api/` 中的 `auth.ts` 封装登录服务请求，`agent.ts` 封装桌面聊天的 Agent 调用，`response-stream.ts` 保留原有的纯文本流接口。
 - `src/pages/`：路由页面。`Home.vue` 为聊天页，`Login.vue` 为登录页。
 - `src/main.ts`：Vue 应用入口；全局样式为 `src/styles.css`。
 - `src-tauri/src/`：Rust 入口。

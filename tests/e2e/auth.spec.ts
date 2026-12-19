@@ -74,7 +74,7 @@ test("legacy settings links reach the protected chat and reload requires login",
 async function mockTauriResponses(page: Page) {
   await page.addInitScript(() => {
     const callbacks = new Map<number, (value: unknown) => void>();
-    const pending = new Map<number, number>();
+    const pending = new Map<number, () => void>();
     let sequence = 0;
     const scope = window as unknown as { __TAURI_INTERNALS__: unknown; responseInvocations: unknown[] };
     scope.responseInvocations = [];
@@ -86,34 +86,85 @@ async function mockTauriResponses(page: Page) {
       },
       unregisterCallback(id: number) { callbacks.delete(id); },
       async invoke(command: string, args: { model: string; message: string; onEvent: { id: number }; channelId: number }) {
-        if (command === "cancel_response_stream") {
-          const index = pending.get(args.channelId);
-          const callback = callbacks.get(args.channelId);
-          if (index === undefined || !callback) throw new Error("Invalid cancellation channel");
+        if (command === "agent_cancel") {
+          const cancel = pending.get(args.channelId);
+          if (!cancel) throw new Error("Invalid cancellation channel");
           pending.delete(args.channelId);
-          callback({ index, message: { type: "delta", content: "迟到的分片" } });
-          callback({ index: index + 1, message: { type: "cancelled" } });
-          callback({ index: index + 2, end: true });
+          cancel();
           return;
         }
+        if (command !== "agent_run") throw new Error("Unexpected command");
         scope.responseInvocations.push({
           command, keys: Object.keys(args).sort(), model: args.model, message: args.message,
         });
         const callback = callbacks.get(args.onEvent.id)!;
-        callback({ index: 0, message: { type: "started" } });
-        if (args.message === "等待首片") {
-          pending.set(args.onEvent.id, 1);
-          return;
+        let index = 0;
+        const emit = (type: string, fields = {}) =>
+          callback({ index: index++, message: { type, runId: String(args.onEvent.id), ...fields } });
+        const waitForStop = () => new Promise<null>((resolve) => {
+          pending.set(args.onEvent.id, () => {
+            emit("textDelta", { round: 1, content: "迟到的分片" });
+            emit("runCancelled");
+            callback({ index, end: true });
+            resolve(null);
+          });
+        });
+        emit("runStarted");
+        emit("roundStarted", { round: 1 });
+        if (args.message === "等待首片") return waitForStop();
+        if (args.message === "分步计算" || args.message === "停止准备" || args.message === "准备后断流") {
+          const tool = { round: 1, name: "calculator", callId: "a" };
+          const advance = () => new Promise<void>((resolve) => {
+            window.addEventListener("advance-tool", () => resolve(), { once: true });
+          });
+          emit("toolCallGenerating", tool);
+          if (args.message === "停止准备") return waitForStop();
+          await advance();
+          emit("toolCallReady", tool);
+          if (args.message === "准备后断流") {
+            emit("runFailed", { error: "streamInterrupted" });
+            callback({ index, end: true });
+            return null;
+          }
+          await advance();
+          emit("roundCompleted", { round: 1, toolCalls: 1 });
+          emit("toolCallStarted", tool);
+          await advance();
+          emit("toolCallFinished", { ...tool, success: true });
+          emit("roundStarted", { round: 2 });
+          emit("textDelta", { round: 2, content: "结果是 6" });
+          emit("roundCompleted", { round: 2, toolCalls: 0 });
+          emit("runCompleted", { rounds: 2, toolCalls: 1 });
+          callback({ index, end: true });
+          return "结果是 6";
         }
-        callback({ index: 1, message: { type: "delta", content: "模拟回复" } });
-        if (args.message === "已收到分片") {
-          pending.set(args.onEvent.id, 2);
-          return;
+        if (args.message === "计算" || args.message === "停止计算") {
+          emit("textDelta", { round: 1, content: "先计算" });
+          emit("roundCompleted", { round: 1, toolCalls: 2 });
+          for (const callId of ["a", "b"]) {
+            const tool = { round: 1, name: "calculator", callId };
+            emit("toolCallStarted", tool);
+            if (args.message === "停止计算") return waitForStop();
+            emit("toolCallFinished", { ...tool, success: callId === "b" });
+          }
+          emit("roundStarted", { round: 2 });
+          emit("textDelta", { round: 2, content: "结果" });
+          emit("roundCompleted", { round: 2, toolCalls: 0 });
+          emit("runCompleted", { rounds: 2, toolCalls: 2 });
+          callback({ index, end: true });
+          return "结果是 6";
         }
-        callback({ index: 2, message: args.message === "会失败"
-          ? { type: "error", message: "模型连接中断" }
-          : { type: "done" } });
-        callback({ index: 3, end: true });
+        emit("textDelta", { round: 1, content: "模拟回复" });
+        if (args.message === "已收到分片") return waitForStop();
+        if (args.message === "会失败") {
+          emit("runFailed", { error: "streamInterrupted" });
+          callback({ index, end: true });
+          return null;
+        }
+        emit("roundCompleted", { round: 1, toolCalls: 0 });
+        emit("runCompleted", { rounds: 1, toolCalls: 0 });
+        callback({ index, end: true });
+        return "模拟回复";
       },
     };
   });
@@ -140,10 +191,72 @@ test("chat sends the selected model to Tauri and preserves partial replies", asy
   await expect(page.getByRole("alert")).toHaveText("模型连接中断");
   await expect(page.locator('[data-role="assistant"] p')).toHaveText(["模拟回复", "模拟回复"]);
   expect(await page.evaluate(() => (window as unknown as { responseInvocations: unknown[] }).responseInvocations)).toEqual([
-    { command: "response_stream", keys: ["message", "model", "onEvent"], model: "qwen3.8-flash", message: "你好" },
-    { command: "response_stream", keys: ["message", "model", "onEvent"], model: "qwen3.8-max", message: "会失败" },
+    { command: "agent_run", keys: ["message", "model", "onEvent"], model: "qwen3.8-flash", message: "你好" },
+    { command: "agent_run", keys: ["message", "model", "onEvent"], model: "qwen3.8-max", message: "会失败" },
   ]);
   expect(requests).toEqual(["/api/auth/login"]);
+});
+
+test("a single tool row progresses before execution and settles on stop or interruption", async ({ page }) => {
+  await mockServer(page);
+  await mockTauriResponses(page);
+  await page.goto("/");
+  await signIn(page);
+  const input = page.getByRole("textbox", { name: "消息", exact: true });
+  const button = page.locator("#send-button");
+  const replies = page.locator('[data-role="assistant"]');
+  const advance = () => page.evaluate(() => window.dispatchEvent(new Event("advance-tool")));
+  await input.fill("分步计算");
+  await button.click();
+  const tool = replies.first().locator('[data-tool="calculator"]');
+  await expect(tool).toContainText("正在准备");
+  await expect(replies.first()).not.toContainText("正在思考");
+  await advance();
+  await expect(tool).toContainText("等待执行");
+  await advance();
+  await expect(tool).toContainText("执行中");
+  await advance();
+  await expect(tool).toContainText("已完成");
+  await expect(tool).toHaveCount(1);
+  await expect(replies.first()).toContainText("结果是 6");
+
+  await input.fill("停止准备");
+  await button.click();
+  await expect(replies.nth(1)).toContainText("正在准备");
+  await button.click();
+  await expect(replies.nth(1).locator("[data-tool]")).toContainText("已停止");
+
+  await input.fill("准备后断流");
+  await button.click();
+  await expect(replies.nth(2)).toContainText("正在准备");
+  await advance();
+  await expect(replies.nth(2).locator("[data-tool]")).toContainText("未执行");
+  await expect(page.getByRole("alert")).toHaveText("模型连接中断");
+});
+
+test("chat groups tools by round, reconciles the answer and stops running tools", async ({ page }) => {
+  await mockServer(page);
+  await mockTauriResponses(page);
+  await page.goto("/");
+  await signIn(page);
+  const input = page.getByRole("textbox", { name: "消息", exact: true });
+  const send = page.locator("#send-button");
+  const replies = page.locator('[data-role="assistant"]');
+  await input.fill("计算");
+  await send.click();
+  await expect(replies.first().locator("p")).toHaveText(["先计算", "结果是 6"]);
+  await expect(replies.first().locator('[data-round="1"] [data-tool="calculator"]')).toHaveText([
+    /计算器\s*失败/, /计算器\s*已完成/,
+  ]);
+  await expect(replies.first().locator('[data-round="2"]')).toHaveText("结果是 6");
+  await input.fill("停止计算");
+  await send.click();
+  const tool = replies.nth(1).locator("[data-tool]");
+  await expect(tool).toContainText("执行中");
+  await send.click();
+  await expect(tool).toContainText("已停止");
+  await expect(replies.nth(1).locator("p")).toHaveText(["先计算", "已停止输出"]);
+  await expect(send).toHaveText("发送");
 });
 
 test("the send button stops generation and can send again", async ({ page }) => {

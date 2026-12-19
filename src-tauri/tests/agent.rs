@@ -7,7 +7,7 @@ use std::{
 use tauri_agent_app_lib::{
     agent::{
         AgentConfig, AgentError, AgentEvent, AgentEventSink, AgentModel, AgentRequest,
-        AgentRuntime, ModelRun, ModelTurn,
+        AgentRuntime, ModelEventSink, ModelRun, ModelTurn,
     },
     tools::{
         ResponsesTool, Tool, ToolCall, ToolDefinition, ToolError, ToolOutput, ToolRegistry,
@@ -70,7 +70,11 @@ impl AgentModel for MockModel {
 
 #[async_trait::async_trait]
 impl ModelRun for MockRun {
-    async fn next(&mut self, outputs: Vec<ToolOutput>) -> Result<ModelTurn, AgentError> {
+    async fn next(
+        &mut self,
+        outputs: Vec<ToolOutput>,
+        _: &dyn ModelEventSink,
+    ) -> Result<ModelTurn, AgentError> {
         self.round += 1;
         match (self.script)(self.round, outputs) {
             Some(turn) => Ok(turn),

@@ -9,7 +9,7 @@ use tokio::{
 };
 
 use super::{
-    ApiConfig, CancellationToken, ModelState, ResponseStreamEvent, send_response_stream,
+    AgentRequest, ApiConfig, CancellationToken, ModelState, send_response_stream,
     validate_desktop_model,
 };
 use crate::llm::responses_stream::{ResponseStreamCancelled, response_stream};
@@ -57,10 +57,7 @@ fn completed() -> Value {
     json!({"type": "response.completed", "sequence_number": 2, "response": response(Value::Null)})
 }
 
-fn channel() -> (
-    tauri::ipc::Channel<ResponseStreamEvent>,
-    std::sync::mpsc::Receiver<Value>,
-) {
+fn channel<T>() -> (tauri::ipc::Channel<T>, std::sync::mpsc::Receiver<Value>) {
     let (sender, receiver) = std::sync::mpsc::channel();
     let channel = tauri::ipc::Channel::new(move |body| {
         let tauri::ipc::InvokeResponseBody::Json(body) = body else {
@@ -70,6 +67,152 @@ fn channel() -> (
         Ok(())
     });
     (channel, receiver)
+}
+
+fn agent_request(message: &str) -> AgentRequest {
+    AgentRequest {
+        model: "qwen3.8-max".into(),
+        message: message.into(),
+    }
+}
+
+#[tokio::test]
+async fn desktop_agent_streams_rounds_and_calculator_without_private_arguments() {
+    let mut first = response(json!("先计算"));
+    first["output"].as_array_mut().unwrap().push(json!({
+        "type": "function_call", "id": "fc-test", "call_id": "call-test", "name": "calculator",
+        "arguments": json!({"operator":"multiply","arg1":2,"arg2":3}).to_string()
+    }));
+    let sse = |events: Vec<Value>| {
+        let mut body = String::new();
+        for (i, mut event) in events.into_iter().enumerate() {
+            event["sequence_number"] = json!(i + 1);
+            body.push_str(&format!("data: {event}\n\n"));
+        }
+        ("200 OK".into(), "text/event-stream".into(), body)
+    };
+    let mut added = first["output"][1].clone();
+    added["arguments"] = json!("");
+    let (url, server) = fixtures::mock_responses(vec![
+        sse(vec![
+            chunk(json!("先计算")),
+            json!({"type":"response.output_item.added","output_index":1,"item":added}),
+            json!({"type":"response.function_call_arguments.delta","output_index":1,
+                   "item_id":"fc-test","delta":"private-fragment"}),
+            json!({"type":"response.function_call_arguments.done","output_index":1,
+                   "item_id":"fc-test","arguments":"private-preview"}),
+            json!({"type":"response.output_item.done","output_index":1,"item":first["output"][1]}),
+            json!({"type":"response.completed","response":first}),
+        ]),
+        sse(vec![
+            json!({"type":"response.completed","response":response(json!("6"))}),
+        ]),
+    ])
+    .await;
+    let state = ModelState::new(config(url));
+    let (channel, events) = channel();
+    let answer = state
+        .run_agent("main", agent_request("2 * 3"), channel)
+        .await
+        .unwrap();
+    assert_eq!(answer.as_deref(), Some("6"));
+    assert!(state.active_streams.lock().unwrap().is_empty());
+    let events = events.try_iter().collect::<Vec<_>>();
+    let id = &events[0]["runId"];
+    assert!(id.is_string());
+    assert!(events.iter().all(|event| &event["runId"] == id));
+    assert_eq!(
+        events
+            .iter()
+            .map(|e| e["type"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [
+            "runStarted",
+            "roundStarted",
+            "textDelta",
+            "toolCallGenerating",
+            "toolCallReady",
+            "roundCompleted",
+            "toolCallStarted",
+            "toolCallFinished",
+            "roundStarted",
+            "textDelta",
+            "roundCompleted",
+            "runCompleted"
+        ]
+    );
+    for (index, kind) in [(3, "toolCallGenerating"), (4, "toolCallReady")] {
+        assert_eq!(
+            events[index],
+            json!({"type":kind,"runId":id,"round":1,
+            "callId":"call-test","name":"calculator"})
+        );
+    }
+    assert!(!serde_json::to_string(&events).unwrap().contains("private"));
+    assert_eq!(
+        events[7],
+        json!({"type":"toolCallFinished","runId":id,"round":1,
+        "callId":"call-test","name":"calculator","success":true})
+    );
+    assert_eq!(events[9]["content"], "6");
+    assert_eq!(events[11]["toolCalls"], 1);
+    assert_eq!(events[11]["rounds"], 2);
+    let requests = server.await.unwrap();
+    let request = &requests[0].1;
+    assert_eq!(request["model"], "qwen3.8-max");
+    assert_eq!(request["tools"].as_array().unwrap().len(), 1);
+    assert_eq!(request["tools"][0]["name"], "calculator");
+}
+
+#[tokio::test]
+async fn desktop_agent_reports_failure_and_cleans_up_disconnected_channels() {
+    let state = ModelState::new(config("http://127.0.0.1:1/v1".into()));
+    let (events, receiver) = channel();
+    assert_eq!(
+        state
+            .run_agent("main", agent_request(" "), events)
+            .await
+            .unwrap(),
+        None
+    );
+    let messages = receiver.try_iter().collect::<Vec<_>>();
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[1]["type"], "runFailed");
+    assert_eq!(messages[1]["error"], "invalidRequest");
+    let broken = tauri::ipc::Channel::new(|_| Err(std::io::Error::other("closed").into()));
+    assert!(
+        state
+            .run_agent("main", agent_request("test"), broken)
+            .await
+            .is_err()
+    );
+    assert!(state.active_streams.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn desktop_agent_cancel_is_scoped_to_the_requesting_webview() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let state = ModelState::new(config(format!(
+        "http://{}/v1",
+        listener.local_addr().unwrap()
+    )));
+    let (events, receiver) = channel();
+    let id = events.id();
+    let run = state.run_agent("main", agent_request("test"), events);
+    let cancel = async {
+        let (_socket, _) = listener.accept().await.unwrap();
+        state.cancel_stream("other", id);
+        assert!(!state.active_streams.lock().unwrap()[&("main".into(), id)].is_cancelled());
+        state.cancel_stream("main", id);
+    };
+    let (result, ()) = timeout(Duration::from_secs(5), async { tokio::join!(run, cancel) })
+        .await
+        .unwrap();
+    assert_eq!(result.unwrap(), None);
+    let events = receiver.try_iter().collect::<Vec<_>>();
+    assert_eq!(events.len(), 3);
+    assert_eq!(events[2]["type"], "runCancelled");
+    assert!(state.active_streams.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -284,7 +427,12 @@ async fn slow_model_requests_keep_waiting_and_streaming_can_still_be_cancelled()
     let (channel, events) = channel();
     let text = crate::llm::responses::response_text(&client, &api, "qwen3.8-flash", "测试");
     let stream = send_response_stream(
-        &client, &api, "qwen3.8-flash", "测试", channel, cancel.clone(),
+        &client,
+        &api,
+        "qwen3.8-flash",
+        "测试",
+        channel,
+        cancel.clone(),
     );
     futures::pin_mut!(text, stream);
     assert!(futures::poll!(&mut text).is_pending());

@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, shallowRef } from "vue";
+import { computed, nextTick, onBeforeUnmount, reactive, ref, shallowRef } from "vue";
 import UAvatar from "@nuxt/ui/components/Avatar.vue";
 import UButton from "@nuxt/ui/components/Button.vue";
 import UChatPrompt from "@nuxt/ui/components/ChatPrompt.vue";
 import UDropdownMenu from "@nuxt/ui/components/DropdownMenu.vue";
 import USelect from "@nuxt/ui/components/Select.vue";
 import type { DropdownMenuItem } from "@nuxt/ui";
-import { streamResponse } from "../api/response-stream";
+import { runAgent, type AgentProgress } from "../api/agent";
 import { currentUser, signOut } from "../state/auth";
 
 defineOptions({ name: "Home" });
@@ -14,7 +14,24 @@ const user = currentUser.value!;
 
 const models = ["qwen3.8-flash", "qwen3.8-max"];
 const selectedModel = ref(models[0]!);
-const messages = ref<{ role: "user" | "assistant"; content: string; cancelled?: boolean }[]>([]);
+const toolLabels = {
+  generating: "正在准备",
+  ready: "等待执行",
+  running: "执行中",
+  succeeded: "已完成",
+  failed: "失败",
+  stopped: "已停止",
+  skipped: "未执行",
+};
+const toolStages = {
+  toolCallGenerating: "generating",
+  toolCallReady: "ready",
+  toolCallStarted: "running",
+} as const;
+type ToolProgress = { callId: string; name: string; status: keyof typeof toolLabels };
+type Round = { number: number; content: string; tools: ToolProgress[] };
+type Reply = { role: "assistant"; rounds: Round[]; waiting: boolean; cancelled: boolean };
+const messages = ref<({ role: "user"; content: string } | Reply)[]>([]);
 const draft = ref("");
 const messageList = ref<HTMLElement | null>(null);
 const messageInput = ref<{ textareaRef: HTMLTextAreaElement | null } | null>(null);
@@ -33,6 +50,52 @@ const userMenuItems: DropdownMenuItem[] = [
   { label: "退出登录", icon: "i-lucide-log-out", onSelect: () => { userMenuOpen.value = false; void signOut(); } },
 ];
 
+function closePendingTools(reply: Reply) {
+  const round = reply.rounds[reply.rounds.length - 1];
+  if (!round) return;
+  for (const tool of round.tools) {
+    if (tool.status === "generating" || tool.status === "ready") {
+      tool.status = reply.cancelled ? "stopped" : "skipped";
+    } else if (tool.status === "running") {
+      tool.status = reply.cancelled ? "stopped" : "failed";
+    }
+  }
+}
+
+function updateReply(reply: Reply, event: AgentProgress) {
+  if (event.type === "runStarted") return;
+  if (event.type === "roundStarted") {
+    closePendingTools(reply);
+    reply.rounds.push({ number: event.round, content: "", tools: [] });
+    reply.waiting = true;
+    return;
+  }
+  const round = reply.rounds[event.round - 1]!;
+  reply.waiting = false;
+  switch (event.type) {
+    case "textDelta":
+      round.content += event.content;
+      break;
+    case "toolCallGenerating":
+    case "toolCallReady":
+    case "toolCallStarted":
+    case "toolCallFinished": {
+      const status = event.type === "toolCallFinished"
+        ? (event.success ? "succeeded" : "failed")
+        : toolStages[event.type];
+      // Some providers only report calls in the completed response.
+      const tool = round.tools.find((item) => item.callId === event.callId);
+      if (tool) {
+        tool.name = event.name;
+        tool.status = status;
+      } else {
+        round.tools.push({ callId: event.callId, name: event.name, status });
+      }
+      break;
+    }
+  }
+}
+
 async function sendMessage() {
   const text = draft.value.trim();
   if (!text || isSending.value || !currentUser.value) return;
@@ -41,26 +104,26 @@ async function sendMessage() {
   activeResponse.value = response;
   chatError.value = "";
   messages.value.push({ role: "user", content: text });
-  const replyIndex = messages.value.push({ role: "assistant", content: "" }) - 1;
-  const reply = messages.value[replyIndex]!;
+  const reply = reactive<Reply>({ role: "assistant", rounds: [], waiting: true, cancelled: false });
+  messages.value.push(reply);
   draft.value = "";
   void scrollMessages();
 
   try {
-    const outcome = await streamResponse(
+    const answer = await runAgent(
       model,
       text,
-      (content) => {
+      (event) => {
         if (activeResponse.value !== response) return;
-        reply.content += content;
-        isStreaming.value = true;
+        updateReply(reply, event);
+        if (event.type === "textDelta" || "callId" in event) isStreaming.value = true;
         void scrollMessages();
       },
       response.signal,
     );
-    if (activeResponse.value === response && outcome === "cancelled") {
-      reply.cancelled = true;
-    }
+    if (activeResponse.value !== response) return;
+    if (answer === null) reply.cancelled = true;
+    else reply.rounds[reply.rounds.length - 1]!.content = answer;
   } catch (error) {
     if (activeResponse.value === response) {
       chatError.value = typeof error === "string"
@@ -69,7 +132,11 @@ async function sendMessage() {
     }
   } finally {
     if (activeResponse.value === response) {
-      if (!reply.cancelled && !reply.content.trim()) messages.value.splice(replyIndex, 1);
+      reply.waiting = false;
+      closePendingTools(reply);
+      if (!reply.cancelled && !reply.rounds.some((round) => round.content.trim() || round.tools.length)) {
+        messages.value.pop();
+      }
       activeResponse.value = null;
       isStreaming.value = false;
       isStopping.value = false;
@@ -148,12 +215,26 @@ async function scrollMessages() {
             <div class="mb-1.5 text-xs text-muted" :class="{ 'text-end': message.role === 'user' }">
               {{ message.role === "user" ? "你" : "AI" }}
             </div>
-            <p
-              v-if="message.content || (isSending && message.role === 'assistant' && index === messages.length - 1)"
-              class="text-sm leading-7 whitespace-pre-wrap wrap-anywhere"
-              :class="{ 'rounded-2xl bg-elevated px-4 py-2.5': message.role === 'user' }"
-            >{{ message.content || "正在思考…" }}</p>
-            <p v-if="message.cancelled" class="mt-1 text-xs text-muted">已停止输出</p>
+            <p v-if="message.role === 'user'" class="rounded-2xl bg-elevated px-4 py-2.5 text-sm leading-7 whitespace-pre-wrap wrap-anywhere">{{ message.content }}</p>
+            <template v-else>
+              <div v-for="round in message.rounds" :key="round.number" :data-round="round.number">
+                <p v-if="round.content" class="text-sm leading-7 whitespace-pre-wrap wrap-anywhere">{{ round.content }}</p>
+                <div
+                  v-for="tool in round.tools"
+                  :key="tool.callId"
+                  class="my-2 flex w-fit max-w-full flex-wrap items-center gap-2 rounded-lg border border-default px-2.5 py-1.5 text-xs text-muted"
+                  :data-tool="tool.name"
+                >
+                  <span v-if="tool.status === 'generating' || tool.status === 'running'" aria-hidden="true" class="i-lucide-loader-circle size-4 shrink-0 motion-safe:animate-spin" />
+                  <span v-else-if="tool.status === 'ready'" aria-hidden="true" class="i-lucide-clock size-4 shrink-0" />
+                  <span v-else aria-hidden="true" class="size-4 shrink-0" :class="tool.name === 'calculator' ? 'i-lucide-calculator' : 'i-lucide-wrench'" />
+                  <span class="min-w-0 wrap-anywhere">{{ tool.name === "calculator" ? "计算器" : tool.name }}</span>
+                  <span :class="{ 'text-error': tool.status === 'failed', 'text-success': tool.status === 'succeeded' }">{{ toolLabels[tool.status] }}</span>
+                </div>
+              </div>
+              <p v-if="message.waiting" class="text-sm leading-7 text-muted">正在思考…</p>
+              <p v-if="message.cancelled" class="mt-1 text-xs text-muted">已停止输出</p>
+            </template>
           </article>
         </section>
         <UChatPrompt

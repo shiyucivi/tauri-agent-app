@@ -61,7 +61,7 @@ fn extract_output_text(response: &Response) -> Result<String> {
         .context("The model returned no text.")
 }
 
-fn deserialize<T: DeserializeOwned>(mut value: Value) -> Result<T, OpenAIError> {
+pub(crate) fn deserialize<T: DeserializeOwned>(mut value: Value) -> Result<T, OpenAIError> {
     if let Some(response) = value.get_mut("response") {
         normalize_tool_usage(response);
     } else {

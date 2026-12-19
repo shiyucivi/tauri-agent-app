@@ -1,7 +1,8 @@
 use thiserror::Error;
 
 /// Public, log-safe failure categories. Tool failures are returned to the model separately.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Error, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub enum AgentError {
     #[error("Model and message must not be empty")]
     InvalidRequest,
@@ -9,6 +10,8 @@ pub enum AgentError {
     RequestBuild,
     #[error("Model request failed")]
     ModelRequest,
+    #[error("The model stream ended before the response completed")]
+    StreamInterrupted,
     #[error("The model response did not complete")]
     Incomplete,
     #[error("The model declined to answer")]

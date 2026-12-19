@@ -1,5 +1,8 @@
 use std::collections::{HashMap, hash_map::Entry};
-use std::sync::Mutex;
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 
 use anyhow::{Context, ensure};
 use async_openai::{Client, config::OpenAIConfig, error::OpenAIError};
@@ -9,7 +12,14 @@ use tauri::ipc::{Channel, InvokeError};
 use tauri::{State, Webview};
 use tokio_util::sync::CancellationToken;
 
-use crate::{api_config::ApiConfig, llm};
+use crate::{
+    agent::{
+        AgentConfig, AgentEvent, AgentEventSink, AgentRequest, AgentRuntime, ResponsesAdapter,
+    },
+    api_config::ApiConfig,
+    llm,
+    tools::{ToolRegistry, calculator::Calculator},
+};
 use llm::responses_stream::ResponseStreamCancelled;
 
 pub(crate) struct ModelState {
@@ -20,13 +30,24 @@ pub(crate) struct ModelState {
 struct ModelEndpoint {
     client: Client<OpenAIConfig>,
     config: ApiConfig,
+    agent: AgentRuntime,
 }
 
 impl ModelState {
     pub(crate) fn new(config: ApiConfig) -> Self {
         let endpoint = config
             .create_client()
-            .map(|client| ModelEndpoint { client, config })
+            .map(|client| {
+                let mut tools = ToolRegistry::new();
+                tools.register(Calculator).expect("unique desktop tool");
+                let adapter = ResponsesAdapter::new(client.clone(), config.clone());
+                let agent = AgentRuntime::new(Arc::new(adapter), tools, AgentConfig::default());
+                ModelEndpoint {
+                    client,
+                    config,
+                    agent,
+                }
+            })
             .map_err(|error| {
                 format!("请检查 src-tauri/src/model_constants.local.rs 中的模型配置。{error}")
             });
@@ -48,6 +69,70 @@ impl ModelState {
             Entry::Occupied(_) => Err(InvokeError::from("The response channel is already in use.")),
         }
     }
+
+    fn cancel_stream(&self, label: &str, channel_id: u32) {
+        let id = (label.to_owned(), channel_id);
+        if let Some(token) = self.active_streams.lock().unwrap().get(&id) {
+            token.cancel();
+        }
+    }
+
+    async fn run_agent(
+        &self,
+        label: &str,
+        request: AgentRequest,
+        channel: Channel<AgentEvent>,
+    ) -> Result<Option<String>, InvokeError> {
+        validate_desktop_model(&request.model)?;
+        let agent = &self.endpoint()?.agent;
+        let id = (label.to_owned(), channel.id());
+        let cancellation = self.register_stream(id.clone())?;
+        let sink = TauriEventSink {
+            channel,
+            cancellation: cancellation.clone(),
+            disconnected: AtomicBool::new(false),
+        };
+        let result = agent.run(request, cancellation, &sink).await;
+        self.active_streams.lock().unwrap().remove(&id);
+        if sink.disconnected.into_inner() {
+            return Err(InvokeError::from("无法向聊天窗口发送 Agent 事件。"));
+        }
+        // The channel carries the terminal status. Only success has an authoritative final text.
+        Ok(result.ok().map(|result| result.answer))
+    }
+}
+
+struct TauriEventSink {
+    channel: Channel<AgentEvent>,
+    cancellation: CancellationToken,
+    disconnected: AtomicBool,
+}
+
+impl AgentEventSink for TauriEventSink {
+    fn emit(&self, event: AgentEvent) {
+        if !self.disconnected.load(Ordering::Relaxed) && self.channel.send(event).is_err() {
+            self.disconnected.store(true, Ordering::Relaxed);
+            self.cancellation.cancel();
+        }
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn agent_run(
+    state: State<'_, ModelState>,
+    webview: Webview,
+    model: String,
+    message: String,
+    on_event: Channel<AgentEvent>,
+) -> Result<Option<String>, InvokeError> {
+    state
+        .run_agent(webview.label(), AgentRequest { model, message }, on_event)
+        .await
+}
+
+#[tauri::command]
+pub(crate) fn agent_cancel(state: State<'_, ModelState>, webview: Webview, channel_id: u32) {
+    state.cancel_stream(webview.label(), channel_id);
 }
 
 #[derive(Clone, Serialize)]
@@ -111,10 +196,7 @@ pub(crate) fn cancel_response_stream(
     webview: Webview,
     channel_id: u32,
 ) {
-    let id = (webview.label().to_owned(), channel_id);
-    if let Some(token) = state.active_streams.lock().unwrap().get(&id) {
-        token.cancel();
-    }
+    state.cancel_stream(webview.label(), channel_id);
 }
 
 fn validate_desktop_model(model: &str) -> Result<(), InvokeError> {
