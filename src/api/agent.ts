@@ -31,15 +31,26 @@ type AgentEvent = AgentProgress | ({ runId: string } & (
   | { type: "runFailed"; error: keyof typeof errors }
 ));
 
+export function createSession(): Promise<string> {
+  return invoke<string>("session_create");
+}
+
+export function deleteSession(sessionId: string): Promise<boolean> {
+  return invoke<boolean>("session_delete", { sessionId });
+}
+
 /** Returns the final round's complete answer, or null when stopped. */
 export async function runAgent(
   model: string,
   message: string,
   onProgress: (event: AgentProgress) => void,
   signal?: AbortSignal,
+  sessionId?: string,
 ): Promise<string | null> {
   if (signal?.aborted) return null;
   const onEvent = new Channel<AgentEvent>();
+  // A stop click can reach Rust after it has already committed this session's answer.
+  const afterStop: AgentProgress[] = [];
   let started = false;
   let finished = false;
   let cancel: (() => void) | undefined;
@@ -57,7 +68,7 @@ export async function runAgent(
         case "runCompleted":
         case "runCancelled":
           finished = true;
-          resolve(signal?.aborted ? "runCancelled" : event.type);
+          resolve(signal?.aborted && !sessionId ? "runCancelled" : event.type);
           return;
         case "runFailed":
           finished = true;
@@ -69,7 +80,10 @@ export async function runAgent(
           if (signal?.aborted) cancel?.();
           break;
       }
-      if (signal?.aborted) return;
+      if (signal?.aborted) {
+        if (sessionId) afterStop.push(event);
+        return;
+      }
       try {
         onProgress(event);
       } catch (error) {
@@ -84,10 +98,11 @@ export async function runAgent(
     // The IPC return value and ordered channel events can arrive in either order.
     const [status, answer] = await Promise.all([
       terminal,
-      invoke<string | null>("agent_run", { model, message, onEvent }),
+      invoke<string | null>("agent_run", { model, message, onEvent, sessionId }),
     ]);
-    if (status === "runCancelled") return null;
+    if (status === "runCancelled" || (signal?.aborted && answer === null)) return null;
     if (answer === null) throw new Error(errors.emptyAnswer);
+    for (const event of afterStop) onProgress(event);
     return answer;
   } finally {
     finished = true;

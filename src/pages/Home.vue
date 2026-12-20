@@ -4,16 +4,16 @@ import UAvatar from "@nuxt/ui/components/Avatar.vue";
 import UButton from "@nuxt/ui/components/Button.vue";
 import UChatPrompt from "@nuxt/ui/components/ChatPrompt.vue";
 import UDropdownMenu from "@nuxt/ui/components/DropdownMenu.vue";
+import UIcon from "@nuxt/ui/components/Icon.vue";
 import USelect from "@nuxt/ui/components/Select.vue";
 import type { DropdownMenuItem } from "@nuxt/ui";
-import { runAgent, type AgentProgress, type ToolArguments } from "../api/agent";
+import { createSession, deleteSession, runAgent, type AgentProgress, type ToolArguments } from "../api/agent";
 import { currentUser, signOut } from "../state/auth";
 
 defineOptions({ name: "Home" });
 const user = currentUser.value!;
 
 const models = ["qwen3.8-flash", "qwen3.8-max"];
-const selectedModel = ref(models[0]!);
 const toolLabels = {
   generating: "正在准备",
   ready: "等待执行",
@@ -36,24 +36,78 @@ type ToolProgress = {
 };
 type Round = { number: number; content: string; tools: ToolProgress[] };
 type Reply = { role: "assistant"; rounds: Round[]; waiting: boolean; cancelled: boolean };
-const messages = ref<({ role: "user"; content: string } | Reply)[]>([]);
-const draft = ref("");
+type Message = { role: "user"; content: string } | Reply;
+type Conversation = {
+  key: number;
+  sessionId?: string;
+  title: string;
+  messages: Message[];
+  draft: string;
+  model: string;
+  error: string;
+  response: AbortController | null;
+  streaming: boolean;
+  stopping: boolean;
+  deleting: boolean;
+};
+let nextKey = 0;
+function newConversation(model: string): Conversation {
+  return reactive<Conversation>({
+    key: ++nextKey, title: "", messages: [], draft: "", model, error: "",
+    response: null, streaming: false, stopping: false, deleting: false,
+  });
+}
+const current = shallowRef(newConversation(models[0]!));
+const conversations = shallowRef([current.value]);
+const messages = computed(() => current.value.messages);
+const isSending = computed(() => !!current.value.response);
+const confirmDelete = ref<number | null>(null);
 const messageList = ref<HTMLElement | null>(null);
 const messageInput = ref<{ textareaRef: HTMLTextAreaElement | null } | null>(null);
 const userMenuOpen = ref(false);
-const chatError = ref("");
-const activeResponse = shallowRef<AbortController | null>(null);
-const isSending = computed(() => activeResponse.value !== null);
-const isStreaming = ref(false);
-const isStopping = ref(false);
 onBeforeUnmount(() => {
-  const response = activeResponse.value;
-  activeResponse.value = null;
-  response?.abort();
+  for (const chat of conversations.value) {
+    chat.response?.abort();
+    chat.response = null;
+    if (chat.sessionId) void deleteSession(chat.sessionId).catch(() => {});
+  }
 });
 const userMenuItems: DropdownMenuItem[] = [
   { label: "退出登录", icon: "i-lucide-log-out", onSelect: () => { userMenuOpen.value = false; void signOut(); } },
 ];
+
+function selectConversation(chat: Conversation) {
+  confirmDelete.value = null;
+  current.value = chat;
+  void scrollMessages().then(() => messageInput.value?.textareaRef?.focus());
+}
+
+function startConversation() {
+  const empty = conversations.value.find((chat) => !chat.messages.length && !chat.draft);
+  if (empty) return selectConversation(empty);
+  const chat = newConversation(current.value.model);
+  conversations.value = [chat, ...conversations.value];
+  selectConversation(chat);
+}
+
+async function removeConversation(chat: Conversation) {
+  if (chat.response || chat.deleting) return;
+  chat.deleting = true;
+  try {
+    if (chat.sessionId) await deleteSession(chat.sessionId);
+    conversations.value = conversations.value.filter((item) => item !== chat);
+    if (current.value === chat) {
+      const next = conversations.value[0];
+      if (next) selectConversation(next);
+      else startConversation();
+    }
+  } catch {
+    current.value.error = "删除对话失败，请重试。";
+  } finally {
+    chat.deleting = false;
+    confirmDelete.value = null;
+  }
+}
 
 function closePendingTools(reply: Reply) {
   const round = reply.rounds[reply.rounds.length - 1];
@@ -108,61 +162,75 @@ function updateReply(reply: Reply, event: AgentProgress) {
 }
 
 async function sendMessage() {
-  const text = draft.value.trim();
-  if (!text || isSending.value || !currentUser.value) return;
-  const model = selectedModel.value;
+  const chat = current.value;
+  const text = chat.draft.trim();
+  if (!text || chat.response || chat.deleting || !currentUser.value) return;
   const response = new AbortController();
-  activeResponse.value = response;
-  chatError.value = "";
-  messages.value.push({ role: "user", content: text });
+  chat.response = response;
+  chat.error = "";
+  confirmDelete.value = null;
+  if (!chat.title) chat.title = Array.from(text.replace(/\s+/g, " ")).slice(0, 36).join("");
+  conversations.value = [chat, ...conversations.value.filter((item) => item !== chat)];
+  chat.messages.push({ role: "user", content: text });
   const reply = reactive<Reply>({ role: "assistant", rounds: [], waiting: true, cancelled: false });
-  messages.value.push(reply);
-  draft.value = "";
+  chat.messages.push(reply);
+  chat.draft = "";
   void scrollMessages();
 
   try {
+    if (!chat.sessionId) {
+      const id = await createSession();
+      if (chat.response !== response) {
+        await deleteSession(id);
+        return;
+      }
+      chat.sessionId = id;
+    }
     const answer = await runAgent(
-      model,
+      chat.model,
       text,
       (event) => {
-        if (activeResponse.value !== response) return;
+        if (chat.response !== response) return;
         updateReply(reply, event);
-        if (event.type === "textDelta" || "callId" in event) isStreaming.value = true;
-        void scrollMessages();
+        if (event.type === "textDelta" || "callId" in event) chat.streaming = true;
+        if (current.value === chat) void scrollMessages();
       },
       response.signal,
+      chat.sessionId,
     );
-    if (activeResponse.value !== response) return;
+    if (chat.response !== response) return;
     if (answer === null) reply.cancelled = true;
     else reply.rounds[reply.rounds.length - 1]!.content = answer;
   } catch (error) {
-    if (activeResponse.value === response) {
-      chatError.value = typeof error === "string"
+    if (chat.response === response) {
+      chat.error = typeof error === "string"
         ? error
         : error instanceof Error ? error.message : "模型调用失败，请在 Tauri 桌面应用中重试。";
     }
   } finally {
-    if (activeResponse.value === response) {
+    if (chat.response === response) {
       reply.waiting = false;
       closePendingTools(reply);
       if (!reply.cancelled && !reply.rounds.some((round) => round.content.trim() || round.tools.length)) {
-        messages.value.pop();
+        chat.messages.pop();
       }
-      activeResponse.value = null;
-      isStreaming.value = false;
-      isStopping.value = false;
-      await scrollMessages();
-      if (!activeResponse.value) messageInput.value?.textareaRef?.focus();
+      chat.response = null;
+      chat.streaming = false;
+      chat.stopping = false;
+      if (current.value === chat) {
+        await scrollMessages();
+        if (current.value === chat && !chat.response) messageInput.value?.textareaRef?.focus();
+      }
     }
   }
 }
 
 function stopResponse(event: MouseEvent) {
-  const response = activeResponse.value;
+  const response = current.value.response;
   if (!response) return;
   event.preventDefault();
   if (response.signal.aborted) return;
-  isStopping.value = true;
+  current.value.stopping = true;
   response.abort();
 }
 
@@ -178,9 +246,32 @@ async function scrollMessages() {
 <template>
   <div class="h-dvh bg-default text-default">
     <div class="grid h-full grid-cols-[8rem_minmax(0,1fr)] sm:grid-cols-[14rem_minmax(0,1fr)]">
-      <aside class="flex min-w-0 flex-col border-e border-default bg-muted/40 px-2 pt-6 pb-3 sm:px-3" aria-label="主侧边栏">
-        <section class="min-h-0 flex-1" aria-labelledby="history-title">
-          <h2 id="history-title" class="px-3 text-xs font-medium text-muted">历史对话</h2>
+      <aside class="flex min-h-0 min-w-0 flex-col border-e border-default bg-muted/40 px-2 pt-5 pb-3 sm:px-3" aria-label="主侧边栏">
+        <UButton color="neutral" variant="outline" icon="i-lucide-square-pen" class="mb-5 justify-center rounded-lg" @click="startConversation">
+          新建对话
+        </UButton>
+        <section class="flex min-h-0 flex-1 flex-col" aria-labelledby="history-title">
+          <h2 id="history-title" class="mb-2 px-2 text-xs font-medium text-muted">历史对话</h2>
+          <ul class="min-h-0 space-y-1 overflow-y-auto pb-3">
+            <li v-for="chat in conversations" :key="chat.key" class="rounded-lg"
+              :class="current === chat ? 'bg-elevated' : 'hover:bg-muted'">
+              <div class="flex min-w-0 items-center">
+                <button type="button" class="flex min-w-0 flex-1 items-center gap-1.5 rounded-lg px-2 py-2.5 text-left text-sm"
+                  :aria-current="current === chat ? 'true' : undefined" :aria-busy="!!chat.response" :title="chat.title || '新对话'"
+                  @click="selectConversation(chat)">
+                  <UIcon v-if="chat.response" name="i-lucide-loader-circle" class="size-3.5 shrink-0 text-primary motion-safe:animate-spin" aria-hidden="true" />
+                  <span class="truncate">{{ chat.title || "新对话" }}</span>
+                </button>
+                <UButton v-if="!chat.response && confirmDelete !== chat.key" icon="i-lucide-trash-2"
+                  :aria-label="'删除对话 ' + (chat.title || '新对话')" color="neutral" variant="ghost" size="xs"
+                  class="me-1 shrink-0 text-muted hover:text-error" @click="confirmDelete = chat.key" />
+              </div>
+              <div v-if="confirmDelete === chat.key" class="flex flex-wrap justify-end gap-1 px-1 pb-1">
+                <UButton size="xs" color="neutral" variant="ghost" :disabled="chat.deleting" @click="confirmDelete = null">取消</UButton>
+                <UButton size="xs" color="error" variant="soft" :loading="chat.deleting" @click="removeConversation(chat)">确认删除</UButton>
+              </div>
+            </li>
+          </ul>
         </section>
         <footer class="shrink-0 border-t border-default pt-3">
           <UDropdownMenu
@@ -261,11 +352,11 @@ async function scrollMessages() {
         <UChatPrompt
           id="message-input"
           ref="messageInput"
-          v-model="draft"
+          v-model="current.draft"
           :autofocus="true"
           :autoresize="false"
           :rows="2"
-          :status="isSending ? (isStreaming ? 'streaming' : 'submitted') : 'ready'"
+          :status="isSending ? (current.streaming ? 'streaming' : 'submitted') : 'ready'"
           aria-label="消息"
           placeholder="输入消息…"
           color="neutral"
@@ -275,7 +366,7 @@ async function scrollMessages() {
         >
           <template #footer>
             <USelect
-              v-model="selectedModel"
+              v-model="current.model"
               :items="models"
               :disabled="isSending"
               :content="{ side: 'top', align: 'start', sideOffset: 8 }"
@@ -291,15 +382,15 @@ async function scrollMessages() {
               color="neutral"
               :icon="isSending ? 'i-lucide-square' : 'i-lucide-arrow-up'"
               class="shrink-0"
-              :loading="isStopping"
-              :disabled="isStopping || (!isSending && !draft.trim())"
+              :loading="current.stopping"
+              :disabled="current.stopping || current.deleting || (!isSending && !current.draft.trim())"
               @click="stopResponse"
             >
-              {{ isStopping ? "正在停止…" : isSending ? "停止" : "发送" }}
+              {{ current.stopping ? "正在停止…" : isSending ? "停止" : "发送" }}
             </UButton>
           </template>
         </UChatPrompt>
-        <p v-if="chatError" class="mt-2 text-xs leading-5 text-error" role="alert">{{ chatError }}</p>
+        <p v-if="current.error" class="mt-2 text-xs leading-5 text-error" role="alert">{{ current.error }}</p>
       </main>
     </div>
   </div>

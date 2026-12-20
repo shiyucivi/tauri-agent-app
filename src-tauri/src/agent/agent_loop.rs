@@ -2,6 +2,7 @@ use super::{
     AgentError, AgentEvent, AgentEventSink, AgentRequest, AgentResult, AgentRuntime, ModelEvent,
     ModelEventSink,
 };
+use crate::session::Exchange;
 use crate::tools::ToolRegistry;
 use std::collections::HashSet;
 use tokio::time::Instant;
@@ -50,6 +51,7 @@ impl ModelEventSink for RoundEventSink<'_> {
 pub(super) async fn run(
     runtime: &AgentRuntime,
     request: AgentRequest,
+    history: &[Exchange],
     run_id: Uuid,
     started: Instant,
     cancellation: &CancellationToken,
@@ -68,7 +70,7 @@ pub(super) async fn run(
         }
     };
     check_active()?;
-    let mut model = runtime.model.start(&request, &runtime.tools)?;
+    let mut model = runtime.model.start(&request, &runtime.tools, history)?;
     let mut outputs = Vec::new();
     let mut seen = HashSet::new();
     for round in 1..=config.max_rounds {

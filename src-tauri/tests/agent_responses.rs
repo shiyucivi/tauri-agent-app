@@ -192,7 +192,7 @@ async fn interleaved_previews_track_call_ids_and_only_completed_calls_enter_the_
     let adapter = ResponsesAdapter::new(api.create_client().unwrap(), api);
     let mut tools = ToolRegistry::new();
     tools.register(Calculator).unwrap();
-    let mut model = adapter.start(&request("preview"), &tools).unwrap();
+    let mut model = adapter.start(&request("preview"), &tools, &[]).unwrap();
     let events = PreviewEvents::default();
     let turn = model.next(vec![], &events).await.unwrap();
     assert!(turn.tool_calls.is_empty());

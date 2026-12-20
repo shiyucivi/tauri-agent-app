@@ -2,11 +2,11 @@
 
 简单的 AI Agent 对话界面，使用 Tauri 2、Vue 3、Nuxt UI 4、Tailwind CSS 4、Vite、TypeScript 和 Rust。
 
-在桌面 App 登录后，输入消息并点击“发送”或按 Enter，Shift + Enter 换行。每次发送都会启动一个独立的 Agent 任务。聊天页按轮次显示流式文字和工具执行状态。点击“停止”可取消任务，保留已收到的内容。连接异常时页面会提示错误。
+在桌面 App 登录后，输入消息并点击“发送”或按 Enter，Shift + Enter 换行。可以在同一对话中连续追问，也可以通过侧边栏新建、切换或删除对话。每个对话独立保留消息、工具卡片、模型选择和草稿。切换对话时正在生成的回复会继续，切回原对话可点击“停止”。
 
 试试输入“请使用计算器，先计算 123 × 456，再把结果除以 12”。模型可以自行决定是否调用工具。桌面端目前只注册计算器，文件读写需在 Rust 中预先授权，可使用下方的翻译示例体验。
 
-Hash 路由使用 `/#/login` 和 `/#/`。旧的 `/#/settings` 链接会回到聊天页，未登录时先进入登录页。刷新或重启应用需要重新登录，退出登录会清除当前对话和草稿。
+Hash 路由使用 `/#/login` 和 `/#/`。旧的 `/#/settings` 链接会回到聊天页，未登录时先进入登录页。对话历史只保存在内存中。退出登录、刷新页面或重启应用会清除对话和草稿。
 
 ## 桌面模型配置
 
@@ -97,7 +97,7 @@ cargo run --manifest-path src-tauri/Cargo.toml --example agent_translate
 
 ### 运行与扩展
 
-入口位于 `src-tauri/src/agent.rs`。参考 `examples/common/agent.rs`，将模型适配器、显式注册的工具和 `AgentConfig` 传入 `AgentRuntime::new`，再调用 `run(request, cancellation, events)`。一次运行只处理一条用户指令，可以内部多轮调用工具。运行结束后释放历史，下一次发送不会携带之前的对话。
+入口位于 `src-tauri/src/agent.rs`。参考 `examples/common/agent.rs`，将模型适配器、显式注册的工具和 `AgentConfig` 传入 `AgentRuntime::new`。一次运行处理一条用户指令，可以内部多轮调用工具。`run` 保留独立任务入口，桌面聊天使用 `run_with_history` 传入本会话已完成的问答。
 
 1. `AgentModel::start` 为每个任务创建独立的 `ModelRun`。`ModelRun::next(outputs, events)` 通过 `ModelEventSink` 发送文本增量和工具调用生成进度，返回完整的 `ModelTurn`。`ResponsesAdapter` 使用 `stream: true` 和 `store: false`，每轮回放完整的模型输出及按 `call_id` 对应的工具结果。
 2. 在工具文件中实现 `Tool` 的 `definition` 和 `execute`，再用 `impl ResponsesTool for Calculator {}` 这样的声明启用 Responses API 支持。`ResponsesTool: Tool` 要求实现者具备基础工具能力。默认的 `responses_tool()` 直接用通用定义构建 API 工具，特殊工具可重写此方法。`ToolRegistry::register` 只接受实现了 `ResponsesTool` 的工具。Agent 和 ReAct 通过 `responses_tools()` 获取定义，按模型返回顺序串行执行工具，并将失败结果回传给模型。
@@ -105,9 +105,19 @@ cargo run --manifest-path src-tauri/Cargo.toml --example agent_translate
 
 默认最多请求模型 8 轮、调用工具 16 次。最后一轮只接受最终答案。应用对 Agent 任务、工具执行和模型请求均不设超时。若模型或工具一直没有响应，任务会持续等待，直到调用方主动取消或底层连接报错。
 
+### Session 多轮对话
+
+可以先发送“我的项目叫青竹”，再追问“刚才的项目叫什么？”。新建对话后，第二个对话没有此前的消息。切回原对话可以接着聊。
+
+- `session_id` 标识一段对话。`run_id` 标识一次发送，`round` 是这次发送内部第几次请求模型。每次发送重新计算轮次和工具调用次数。
+- Vue 在首次发送时调用 `session_create`，后续只传 `sessionId`、当前消息、所选模型和事件通道。侧边栏使用首条消息作为标题，按最近发送顺序排列。确认删除后调用 `session_delete`。
+- `src-tauri/src/session/manager.rs` 按窗口隔离会话。`SessionManager::begin` 独占当前会话，同一会话同时只能运行一个任务。取消只影响当前任务，删除或刷新时会中止相应会话的运行。
+- 成功后 `SessionTurn::commit` 追加一对 `Exchange`，包含用户原文和最终回答。失败、取消或事件通道断开时不提交。页面保留已显示的片段，模型只收到已提交的问答。切换模型仍保留当前会话上下文。
+- `ResponsesAdapter` 依次构建此前的 user / assistant 消息，再追加当前问题。工具调用、工具返回值和加密推理项只在同一次运行中回放。当前按顺序发送全部成功问答，尚未做 Token 预算、上下文压缩或数据库持久化。
+
 ### 桌面端调用
 
-1. `Home.vue` 调用 `src/api/agent.ts` 的 `runAgent(model, message, onProgress, signal)`。每次发送创建独立的 Tauri Channel，调用 `agent_run`。Rust 复用桌面客户端和 `AgentRuntime`。
+1. `Home.vue` 调用 `src/api/agent.ts` 的 `runAgent(model, message, onProgress, signal, sessionId)`。每次发送创建独立的 Tauri Channel，调用 `agent_run`。Rust 复用桌面客户端和 `AgentRuntime`。省略 `sessionId` 可运行独立任务。
 2. `TauriEventSink` 实现 `AgentEventSink`，把事件按 camelCase 发送给当前窗口。聊天页按 `round` 组织内容，按 `callId` 更新工具状态和参数。工具通过 `Tool::display_arguments` 指定可展示的字段，默认不公开。计算器展示 `operator`、`arg1` 和 `arg2`，文件工具只公开授权的逻辑文件名。原始参数分片、文件正文和工具返回值不会通过工具事件发送，默认日志不记录参数。
 3. `runStarted` 表示任务已登记。点击停止或离开页面时，前端通过 `agent_cancel` 传入 `channelId`，Rust 按窗口和通道查找取消令牌。若提前点击停止，前端会在收到登记事件后立即发出取消请求。
 4. 成功时前端等待 `runCompleted` 和命令返回的最终答案，用答案校正最后一轮。取消和运行错误分别通过 `runCancelled` 和 `runFailed` 通知，命令返回 `null`。配置、模型选择或 IPC 错误由命令直接报告。

@@ -2,6 +2,7 @@ use super::{
     AgentConfig, AgentError, AgentEvent, AgentEventSink, AgentModel, AgentRequest, AgentResult,
     agent_loop,
 };
+use crate::session::Exchange;
 use crate::tools::ToolRegistry;
 use std::sync::Arc;
 use tokio::time::Instant;
@@ -29,13 +30,24 @@ impl AgentRuntime {
         cancellation: CancellationToken,
         events: &dyn AgentEventSink,
     ) -> Result<AgentResult, AgentError> {
+        self.run_with_history(request, &[], cancellation, events)
+            .await
+    }
+
+    pub async fn run_with_history(
+        &self,
+        request: AgentRequest,
+        history: &[Exchange],
+        cancellation: CancellationToken,
+        events: &dyn AgentEventSink,
+    ) -> Result<AgentResult, AgentError> {
         let run_id = Uuid::new_v4();
         let started = Instant::now();
         events.emit(AgentEvent::RunStarted { run_id });
         let result = tokio::select! {
             biased;
             _ = cancellation.cancelled() => Err(AgentError::Cancelled),
-            result = agent_loop::run(self, request, run_id, started, &cancellation, events) => result,
+            result = agent_loop::run(self, request, history, run_id, started, &cancellation, events) => result,
         };
         // All exit paths converge here, including validation and model startup errors.
         events.emit(match &result {

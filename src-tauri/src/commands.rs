@@ -11,6 +11,7 @@ use serde::Serialize;
 use tauri::ipc::{Channel, InvokeError};
 use tauri::{State, Webview};
 use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
 
 use crate::{
     agent::{
@@ -18,11 +19,13 @@ use crate::{
     },
     api_config::ApiConfig,
     llm,
+    session::SessionManager,
     tools::{ToolRegistry, calculator::Calculator},
 };
 use llm::responses_stream::ResponseStreamCancelled;
 
 pub(crate) struct ModelState {
+    pub(crate) sessions: SessionManager,
     endpoint: Result<ModelEndpoint, String>,
     active_streams: Mutex<HashMap<(String, u32), CancellationToken>>,
 }
@@ -52,6 +55,7 @@ impl ModelState {
                 format!("请检查 src-tauri/src/model_constants.local.rs 中的模型配置。{error}")
             });
         Self {
+            sessions: SessionManager::default(),
             endpoint,
             active_streams: Mutex::default(),
         }
@@ -63,9 +67,16 @@ impl ModelState {
             .map_err(|error| InvokeError::from(error.clone()))
     }
 
-    fn register_stream(&self, id: (String, u32)) -> Result<CancellationToken, InvokeError> {
+    fn register_stream(
+        &self,
+        id: (String, u32),
+        token: CancellationToken,
+    ) -> Result<(), InvokeError> {
         match self.active_streams.lock().unwrap().entry(id) {
-            Entry::Vacant(entry) => Ok(entry.insert(CancellationToken::new()).clone()),
+            Entry::Vacant(entry) => {
+                entry.insert(token);
+                Ok(())
+            }
             Entry::Occupied(_) => Err(InvokeError::from("The response channel is already in use.")),
         }
     }
@@ -80,22 +91,40 @@ impl ModelState {
     async fn run_agent(
         &self,
         label: &str,
+        session_id: Option<Uuid>,
         request: AgentRequest,
         channel: Channel<AgentEvent>,
     ) -> Result<Option<String>, InvokeError> {
         validate_desktop_model(&request.model)?;
         let agent = &self.endpoint()?.agent;
+        let turn = session_id
+            .map(|id| self.sessions.begin(label, id))
+            .transpose()
+            .map_err(|error| InvokeError::from(error.to_string()))?;
+        let cancellation = turn
+            .as_ref()
+            .map(|turn| turn.cancellation())
+            .unwrap_or_default();
         let id = (label.to_owned(), channel.id());
-        let cancellation = self.register_stream(id.clone())?;
+        self.register_stream(id.clone(), cancellation.clone())?;
         let sink = TauriEventSink {
             channel,
             cancellation: cancellation.clone(),
             disconnected: AtomicBool::new(false),
         };
-        let result = agent.run(request, cancellation, &sink).await;
+        let history = turn.as_ref().map_or(&[][..], |turn| turn.history());
+        let message = request.message.trim().to_owned();
+        let result = agent
+            .run_with_history(request, history, cancellation, &sink)
+            .await;
         self.active_streams.lock().unwrap().remove(&id);
         if sink.disconnected.into_inner() {
             return Err(InvokeError::from("无法向聊天窗口发送 Agent 事件。"));
+        }
+        if let (Some(turn), Ok(result)) = (turn, &result)
+            && !turn.commit(message, result.answer.clone())
+        {
+            return Ok(None);
         }
         // The channel carries the terminal status. Only success has an authoritative final text.
         Ok(result.ok().map(|result| result.answer))
@@ -118,15 +147,35 @@ impl AgentEventSink for TauriEventSink {
 }
 
 #[tauri::command]
+pub(crate) fn session_create(state: State<'_, ModelState>, webview: Webview) -> Uuid {
+    state.sessions.create(webview.label())
+}
+
+#[tauri::command]
+pub(crate) fn session_delete(
+    state: State<'_, ModelState>,
+    webview: Webview,
+    session_id: Uuid,
+) -> bool {
+    state.sessions.delete(webview.label(), session_id)
+}
+
+#[tauri::command]
 pub(crate) async fn agent_run(
     state: State<'_, ModelState>,
     webview: Webview,
+    session_id: Option<Uuid>,
     model: String,
     message: String,
     on_event: Channel<AgentEvent>,
 ) -> Result<Option<String>, InvokeError> {
     state
-        .run_agent(webview.label(), AgentRequest { model, message }, on_event)
+        .run_agent(
+            webview.label(),
+            session_id,
+            AgentRequest { model, message },
+            on_event,
+        )
         .await
 }
 
@@ -169,7 +218,8 @@ pub(crate) async fn response_stream(
     validate_desktop_model(&model)?;
     let endpoint = state.endpoint()?;
     let id = (webview.label().to_owned(), on_event.id());
-    let cancellation = state.register_stream(id.clone())?;
+    let cancellation = CancellationToken::new();
+    state.register_stream(id.clone(), cancellation.clone())?;
     let result = match on_event.send(ResponseStreamEvent::Started) {
         Ok(()) => {
             send_response_stream(

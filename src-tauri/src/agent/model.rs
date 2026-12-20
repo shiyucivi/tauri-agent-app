@@ -1,4 +1,5 @@
 use super::{AgentError, AgentRequest};
+use crate::session::Exchange;
 use crate::tools::{ToolCall, ToolOutput, ToolRegistry};
 
 #[derive(Clone, Debug)]
@@ -32,12 +33,13 @@ pub trait ModelEventSink: Send + Sync {
     fn emit(&self, event: ModelEvent);
 }
 
-/// The shared model creates a fresh conversation for every task.
+/// Each task gets a fresh run seeded with successful exchanges from its session.
 pub trait AgentModel: Send + Sync {
     fn start(
         &self,
         request: &AgentRequest,
         tools: &ToolRegistry,
+        history: &[Exchange],
     ) -> Result<Box<dyn ModelRun>, AgentError>;
 }
 

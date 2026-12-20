@@ -66,6 +66,24 @@ test("abort before registration cancels exactly once, even if completion races w
   assert.equal(await result, null);
 });
 
+test("a session displays a committed answer when stop arrives too late, but discards cancelled output", async () => {
+  for (const answer of ["已提交", null]) {
+    const ipc = mockAgent(answer);
+    const controller = new AbortController();
+    const progress = [];
+    const result = runAgent("qwen3.8-flash", "测试", (event) => progress.push(event.type), controller.signal, "session-1");
+    ipc.emit(0, "runStarted");
+    controller.abort();
+    ipc.emit(1, "roundStarted", { round: 1 });
+    ipc.emit(2, "textDelta", { round: 1, content: "已提交" });
+    assert.deepEqual(progress, ["runStarted"]);
+    ipc.emit(3, "runCompleted", { rounds: 1, toolCalls: 0 });
+    ipc.close(4);
+    assert.equal(await result, answer);
+    assert.deepEqual(progress, answer ? ["runStarted", "roundStarted", "textDelta"] : ["runStarted"]);
+  }
+});
+
 test("an already stopped task never invokes Rust, and IPC failures reject without a terminal event", async () => {
   let calls = 0;
   mockIPC(() => { calls++; throw new Error("配置错误"); });

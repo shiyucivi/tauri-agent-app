@@ -6,6 +6,7 @@ use super::{
 use crate::{
     api_config::ApiConfig,
     llm::responses::tool_output_item,
+    session::Exchange,
     tools::{ToolOutput, ToolRegistry},
 };
 use async_openai::{
@@ -40,17 +41,29 @@ impl AgentModel for ResponsesAdapter {
         &self,
         request: &AgentRequest,
         tools: &ToolRegistry,
+        exchanges: &[Exchange],
     ) -> Result<Box<dyn ModelRun>, AgentError> {
-        let user = EasyInputMessage {
-            role: Role::User,
-            content: request.message.trim().into(),
-            ..Default::default()
+        let mut history = Vec::with_capacity(exchanges.len() * 2 + 1);
+        let mut append = |role, text: &str| {
+            history.push(
+                EasyInputMessage {
+                    role,
+                    content: text.into(),
+                    ..Default::default()
+                }
+                .into(),
+            );
         };
+        for exchange in exchanges {
+            append(Role::User, &exchange.user);
+            append(Role::Assistant, &exchange.assistant);
+        }
+        append(Role::User, request.message.trim());
         Ok(Box::new(ResponsesRun {
             adapter: self.clone(),
             model: request.model.clone(),
             tools: tools.responses_tools(),
-            history: vec![user.into()],
+            history,
         }))
     }
 }

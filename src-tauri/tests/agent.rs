@@ -59,6 +59,7 @@ impl AgentModel for MockModel {
         &self,
         _: &AgentRequest,
         tools: &ToolRegistry,
+        _: &[tauri_agent_app_lib::session::Exchange],
     ) -> Result<Box<dyn ModelRun>, AgentError> {
         assert_eq!(tools.definitions()[0].name, "calculator");
         Ok(Box::new(MockRun {

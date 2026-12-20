@@ -75,6 +75,8 @@ async function mockTauriResponses(page: Page) {
   await page.addInitScript(() => {
     const callbacks = new Map<number, (value: unknown) => void>();
     const pending = new Map<number, () => void>();
+    const sessions = new Set<string>();
+    let nextSession = 0;
     let sequence = 0;
     const scope = window as unknown as { __TAURI_INTERNALS__: unknown; responseInvocations: unknown[] };
     scope.responseInvocations = [];
@@ -85,7 +87,16 @@ async function mockTauriResponses(page: Page) {
         return id;
       },
       unregisterCallback(id: number) { callbacks.delete(id); },
-      async invoke(command: string, args: { model: string; message: string; onEvent: { id: number }; channelId: number }) {
+      async invoke(command: string, args: { sessionId: string; model: string; message: string; onEvent: { id: number }; channelId: number }) {
+        if (command === "session_create") {
+          const id = "session-" + ++nextSession;
+          sessions.add(id);
+          return id;
+        }
+        if (command === "session_delete") {
+          scope.responseInvocations.push({ command, sessionId: args.sessionId });
+          return sessions.delete(args.sessionId);
+        }
         if (command === "agent_cancel") {
           const cancel = pending.get(args.channelId);
           if (!cancel) throw new Error("Invalid cancellation channel");
@@ -94,8 +105,9 @@ async function mockTauriResponses(page: Page) {
           return;
         }
         if (command !== "agent_run") throw new Error("Unexpected command");
+        if (!sessions.has(args.sessionId)) throw new Error("Unknown session");
         scope.responseInvocations.push({
-          command, keys: Object.keys(args).sort(), model: args.model, message: args.message,
+          command, keys: Object.keys(args).sort(), sessionId: args.sessionId, model: args.model, message: args.message,
         });
         const callback = callbacks.get(args.onEvent.id)!;
         let index = 0;
@@ -196,10 +208,63 @@ test("chat sends the selected model to Tauri and preserves partial replies", asy
   await expect(page.getByRole("alert")).toHaveText("模型连接中断");
   await expect(page.locator('[data-role="assistant"] p')).toHaveText(["模拟回复", "模拟回复"]);
   expect(await page.evaluate(() => (window as unknown as { responseInvocations: unknown[] }).responseInvocations)).toEqual([
-    { command: "agent_run", keys: ["message", "model", "onEvent"], model: "qwen3.8-flash", message: "你好" },
-    { command: "agent_run", keys: ["message", "model", "onEvent"], model: "qwen3.8-max", message: "会失败" },
+    { command: "agent_run", keys: ["message", "model", "onEvent", "sessionId"], sessionId: "session-1", model: "qwen3.8-flash", message: "你好" },
+    { command: "agent_run", keys: ["message", "model", "onEvent", "sessionId"], sessionId: "session-1", model: "qwen3.8-max", message: "会失败" },
   ]);
   expect(requests).toEqual(["/api/auth/login"]);
+});
+
+test("sessions keep their history, drafts and model when switching, then release on deletion and logout", async ({ page }) => {
+  await mockServer(page);
+  await mockTauriResponses(page);
+  await page.goto("/");
+  await signIn(page);
+  const input = page.getByRole("textbox", { name: "消息", exact: true });
+  const button = page.locator("#send-button");
+  const log = page.getByRole("log");
+  const sidebar = page.getByRole("complementary");
+  const selector = page.getByRole("combobox", { name: "选择模型" });
+  const calls = () => page.evaluate(() =>
+    (window as unknown as { responseInvocations: {command: string; sessionId: string}[] })
+      .responseInvocations.map(({ command, sessionId }) => [command, sessionId]));
+  await input.fill("计算");
+  await button.click();
+  await expect(log).toContainText("结果是 6");
+  await input.fill("再加 4");
+  await sidebar.getByRole("button", { name: "新建对话" }).click();
+  await expect(input).toHaveValue("");
+  await expect(log).toBeEmpty();
+  await selector.click();
+  await page.getByRole("option", { name: "qwen3.8-max" }).click();
+  await input.fill("等待首片");
+  await button.click();
+  await expect(log).toContainText("正在思考");
+  await sidebar.getByRole("button", { name: "计算", exact: true }).click();
+  await expect(selector).toHaveText("qwen3.8-flash");
+  await expect(input).toHaveValue("再加 4");
+  await expect(log.locator("[data-tool]")).toHaveCount(2);
+  await button.click();
+  await expect(log).toContainText("模拟回复");
+  await expect(log).not.toContainText("等待首片");
+  await sidebar.getByRole("button", { name: "等待首片", exact: true }).click();
+  await expect(selector).toHaveText("qwen3.8-max");
+  await expect(button).toHaveText("停止");
+  await button.click();
+  await expect(log).toContainText("已停止输出");
+  await sidebar.getByRole("button", { name: "删除对话 等待首片" }).click();
+  await sidebar.getByRole("button", { name: "确认删除" }).click();
+  await expect(log).toContainText("再加 4");
+  await expect(sidebar).not.toContainText("等待首片");
+  await sidebar.getByRole("button", { name: "用户菜单" }).click();
+  await page.getByRole("menuitem", { name: "退出登录" }).click();
+  await expect(page.getByRole("heading", { name: "欢迎回来" })).toBeVisible();
+  expect(await calls()).toEqual([
+    ["agent_run", "session-1"], ["agent_run", "session-2"], ["agent_run", "session-1"],
+    ["session_delete", "session-2"], ["session_delete", "session-1"],
+  ]);
+  await signIn(page);
+  await expect(log).toBeEmpty();
+  await expect(sidebar).not.toContainText("计算");
 });
 
 test("a single tool row progresses before execution and settles on stop or interruption", async ({ page }) => {

@@ -77,6 +77,90 @@ fn agent_request(message: &str) -> AgentRequest {
 }
 
 #[tokio::test]
+async fn sessions_replay_only_completed_exchanges_and_allow_model_changes() {
+    let success = |text: &str| {
+        let event = json!({"type":"response.completed","sequence_number":1,
+            "response":response(json!(text))});
+        (
+            "200 OK".into(),
+            "text/event-stream".into(),
+            format!("data: {event}\n\n"),
+        )
+    };
+    let (url, server) = fixtures::mock_responses(vec![
+        success("上海"),
+        (
+            "200 OK".into(),
+            "text/event-stream".into(),
+            format!("data: {}\n\n", chunk(json!("未完成"))),
+        ),
+        success("独立回答"),
+        success("你在上海"),
+        success("上海"),
+    ])
+    .await;
+    let state = ModelState::new(config(url));
+    let first = state.sessions.create("main");
+    let second = state.sessions.create("main");
+    for (id, message, model, expected) in [
+        (first, "  我在上海  ", "qwen3.8-max", Some("上海")),
+        (first, "断流问题", "qwen3.8-max", None),
+        (second, "独立问题", "qwen3.8-max", Some("独立回答")),
+        (first, "我在哪", "qwen3.8-flash", Some("你在上海")),
+        (first, "重复", "qwen3.8-flash", Some("上海")),
+    ] {
+        let (events, _receiver) = channel();
+        let request = AgentRequest {
+            message: message.into(),
+            model: model.into(),
+        };
+        let answer = state
+            .run_agent("main", Some(id), request, events)
+            .await
+            .unwrap();
+        assert_eq!(answer.as_deref(), expected);
+    }
+    let requests = server.await.unwrap();
+    let messages = |index: usize| {
+        requests[index].1["input"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| json!([item["role"], item["content"]]))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(messages(2), [json!(["user", "独立问题"])]);
+    assert_eq!(requests[3].1["model"], "qwen3.8-flash");
+    assert_eq!(requests[3].1["store"], false);
+    assert_eq!(
+        messages(3),
+        [
+            json!(["user", "我在上海"]),
+            json!(["assistant", "上海"]),
+            json!(["user", "我在哪"])
+        ]
+    );
+    assert_eq!(
+        messages(4),
+        [
+            json!(["user", "我在上海"]),
+            json!(["assistant", "上海"]),
+            json!(["user", "我在哪"]),
+            json!(["assistant", "你在上海"]),
+            json!(["user", "重复"])
+        ]
+    );
+    assert!(state.sessions.delete("main", first));
+    let (events, _receiver) = channel();
+    assert!(
+        state
+            .run_agent("main", Some(first), agent_request("已删除"), events)
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
 async fn desktop_agent_streams_rounds_and_calculator_without_private_arguments() {
     let mut first = response(json!("先计算"));
     first["output"].as_array_mut().unwrap().push(json!({
@@ -112,11 +196,16 @@ async fn desktop_agent_streams_rounds_and_calculator_without_private_arguments()
     .await;
     let state = ModelState::new(config(url));
     let (channel, events) = channel();
+    let session = state.sessions.create("main");
     let answer = state
-        .run_agent("main", agent_request("2 * 3"), channel)
+        .run_agent("main", Some(session), agent_request("2 * 3"), channel)
         .await
         .unwrap();
     assert_eq!(answer.as_deref(), Some("6"));
+    let turn = state.sessions.begin("main", session).unwrap();
+    assert_eq!(turn.history().len(), 1);
+    assert_eq!(turn.history()[0].user, "2 * 3");
+    assert_eq!(turn.history()[0].assistant, "6");
     assert!(state.active_streams.lock().unwrap().is_empty());
     let events = events.try_iter().collect::<Vec<_>>();
     let id = &events[0]["runId"];
@@ -171,7 +260,7 @@ async fn desktop_agent_reports_failure_and_cleans_up_disconnected_channels() {
     let (events, receiver) = channel();
     assert_eq!(
         state
-            .run_agent("main", agent_request(" "), events)
+            .run_agent("main", None, agent_request(" "), events)
             .await
             .unwrap(),
         None
@@ -183,7 +272,7 @@ async fn desktop_agent_reports_failure_and_cleans_up_disconnected_channels() {
     let broken = tauri::ipc::Channel::new(|_| Err(std::io::Error::other("closed").into()));
     assert!(
         state
-            .run_agent("main", agent_request("test"), broken)
+            .run_agent("main", None, agent_request("test"), broken)
             .await
             .is_err()
     );
@@ -199,7 +288,8 @@ async fn desktop_agent_cancel_is_scoped_to_the_requesting_webview() {
     )));
     let (events, receiver) = channel();
     let id = events.id();
-    let run = state.run_agent("main", agent_request("test"), events);
+    let session_id = state.sessions.create("main");
+    let run = state.run_agent("main", Some(session_id), agent_request("test"), events);
     let cancel = async {
         let (_socket, _) = listener.accept().await.unwrap();
         state.cancel_stream("other", id);
@@ -213,6 +303,14 @@ async fn desktop_agent_cancel_is_scoped_to_the_requesting_webview() {
     let events = receiver.try_iter().collect::<Vec<_>>();
     assert_eq!(events.len(), 3);
     assert_eq!(events[2]["type"], "runCancelled");
+    assert!(
+        state
+            .sessions
+            .begin("main", session_id)
+            .unwrap()
+            .history()
+            .is_empty()
+    );
     assert!(state.active_streams.lock().unwrap().is_empty());
 }
 
