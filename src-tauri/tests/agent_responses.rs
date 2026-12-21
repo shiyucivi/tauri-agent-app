@@ -6,7 +6,9 @@ use tauri_agent_app_lib::{
         AgentRuntime, ModelEvent, ModelEventSink, ResponsesAdapter, TracingEventSink,
     },
     api_config::ApiConfig,
+    context::{ContextConfig, TokenUsage},
     llm::responses_react::responses_react_with_tools,
+    session::Exchange,
     tools::{
         ToolRegistry,
         calculator::Calculator,
@@ -117,6 +119,15 @@ async fn replays_complete_outputs_pairs_calls_and_starts_fresh_on_reuse() {
         .unwrap();
     assert_eq!(result.answer, "6");
     assert_eq!((result.rounds, result.tool_calls), (2, 2));
+    assert_eq!(result.reported_rounds, 2);
+    assert_eq!(
+        result.usage,
+        Some(TokenUsage {
+            input_tokens: 114,
+            output_tokens: 88,
+            total_tokens: 202
+        })
+    );
     use AgentEvent::*;
     let events = events.0.into_inner().unwrap();
     assert!(
@@ -144,6 +155,7 @@ async fn replays_complete_outputs_pairs_calls_and_starts_fresh_on_reuse() {
     assert!(matches!(&events[2], TextDelta {run_id, round: 1, content}
         if *run_id == second.run_id && content == "Hi"));
     assert_eq!((second.rounds, second.tool_calls), (1, 0));
+    assert_eq!(second.usage.unwrap().total_tokens, 101);
     let requests = server.await.unwrap();
     for (_, req) in &requests {
         assert_eq!(req["model"], "test-model");
@@ -162,6 +174,93 @@ async fn replays_complete_outputs_pairs_calls_and_starts_fresh_on_reuse() {
     let fresh = &requests[2].1["input"];
     assert_eq!(fresh.as_array().unwrap().len(), 1);
     assert_eq!(fresh[0]["content"], "hello");
+}
+
+#[tokio::test]
+async fn prunes_history_again_after_tools_and_reports_only_known_usage() {
+    let mut first = response(json!("计算".repeat(160)));
+    first["output"]
+        .as_array_mut()
+        .unwrap()
+        .push(call("a", "unknown", json!({})));
+    let mut second = response(json!("ok"));
+    second["usage"] = Value::Null;
+    let (url, server) = mock_responses(vec![
+        sse(vec![completed(first)]),
+        sse(vec![completed(second)]),
+    ])
+    .await;
+    let config = config(url);
+    let adapter = ResponsesAdapter::new(config.create_client().unwrap(), config).with_context(
+        ContextConfig {
+            window_tokens: 1600,
+            reserved_output_tokens: 200,
+        },
+    );
+    let agent = AgentRuntime::new(
+        Arc::new(adapter),
+        ToolRegistry::new(),
+        AgentConfig::default(),
+    );
+    let history = ["旧".repeat(2000), "中".repeat(1100), "最近".into()].map(|user| Exchange {
+        user,
+        assistant: "好".into(),
+    });
+    let events = Events::default();
+    let result = agent
+        .run_with_history(request("追问"), &history, CancellationToken::new(), &events)
+        .await
+        .unwrap();
+    assert_eq!(result.reported_rounds, 1);
+    assert_eq!(result.usage.unwrap().total_tokens, 101);
+    let events = events.0.into_inner().unwrap();
+    let rounds = events
+        .iter()
+        .filter_map(|event| match event {
+            AgentEvent::RoundCompleted {
+                context: Some(context),
+                usage,
+                ..
+            } => {
+                assert_eq!(context.input_budget, 1400);
+                assert!(context.estimated_input_tokens <= context.input_budget);
+                Some((context.omitted_exchanges, usage.is_some()))
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(rounds, [(1, true), (2, false)]);
+    let requests = server.await.unwrap();
+    let first = &requests[0].1["input"];
+    assert_eq!(first.as_array().unwrap().len(), 5);
+    assert_eq!(first[0]["content"], history[1].user);
+    let second = &requests[1].1["input"];
+    assert_eq!(second[0]["content"], "最近");
+    assert_eq!(second[1]["content"], "好");
+    assert_eq!(second[2]["content"], "追问");
+    assert_eq!(second[4]["call_id"], "a");
+    assert_eq!(tool_result(&second[5], "a")["success"], false);
+}
+
+#[tokio::test]
+async fn required_input_over_budget_fails_before_sending_a_request() {
+    let api = config("http://127.0.0.1:1".into());
+    let adapter =
+        ResponsesAdapter::new(api.create_client().unwrap(), api).with_context(ContextConfig {
+            window_tokens: 100,
+            reserved_output_tokens: 50,
+        });
+    let mut tools = ToolRegistry::new();
+    assert!(adapter.start(&request("hi"), &tools, &[]).is_ok());
+    assert!(matches!(
+        adapter.start(&request(&"长".repeat(100)), &tools, &[]),
+        Err(AgentError::ContextExceeded)
+    ));
+    tools.register(Calculator).unwrap();
+    assert!(matches!(
+        adapter.start(&request("hi"), &tools, &[]),
+        Err(AgentError::ContextExceeded)
+    ));
 }
 
 #[tokio::test]

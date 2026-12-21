@@ -1,5 +1,6 @@
 pub mod api_config;
 pub mod commands;
+pub mod context;
 pub mod gaia;
 pub mod llm;
 pub mod models;

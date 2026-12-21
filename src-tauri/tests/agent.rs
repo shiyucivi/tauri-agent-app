@@ -110,6 +110,8 @@ fn turn(text: &str, tool_calls: Vec<ToolCall>) -> Option<ModelTurn> {
     Some(ModelTurn {
         text: Some(text.into()),
         tool_calls,
+        usage: None,
+        context: None,
     })
 }
 

@@ -1,4 +1,5 @@
 use super::{AgentError, AgentRequest};
+use crate::context::{ContextStats, TokenUsage};
 use crate::session::Exchange;
 use crate::tools::{ToolCall, ToolOutput, ToolRegistry};
 
@@ -6,6 +7,8 @@ use crate::tools::{ToolCall, ToolOutput, ToolRegistry};
 pub struct ModelTurn {
     pub text: Option<String>,
     pub tool_calls: Vec<ToolCall>,
+    pub usage: Option<TokenUsage>,
+    pub context: Option<ContextStats>,
 }
 
 #[derive(Clone, Debug)]

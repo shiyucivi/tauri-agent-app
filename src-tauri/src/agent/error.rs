@@ -6,6 +6,8 @@ use thiserror::Error;
 pub enum AgentError {
     #[error("Model and message must not be empty")]
     InvalidRequest,
+    #[error("Current task exceeds the input token budget")]
+    ContextExceeded,
     #[error("Failed to build the model request")]
     RequestBuild,
     #[error("Model request failed")]

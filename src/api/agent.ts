@@ -2,6 +2,7 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 
 const errors = {
   invalidRequest: "请选择模型并输入消息。",
+  contextExceeded: "当前问题和工具记录已超出上下文预算，请缩短输入或拆分任务。",
   requestBuild: "无法构建模型请求，请检查模型配置。",
   modelRequest: "模型请求失败，请检查网络、模型配置和服务状态。",
   streamInterrupted: "模型连接中断",
@@ -16,11 +17,15 @@ const errors = {
 
 type ToolCall = { round: number; callId: string; name: string };
 export type ToolArguments = Record<string, unknown>;
+export type RoundMetrics = {
+  usage: { inputTokens: number; outputTokens: number; totalTokens: number } | null;
+  context: { estimatedInputTokens: number; inputBudget: number; omittedExchanges: number } | null;
+};
 export type AgentProgress = { runId: string } & (
   | { type: "runStarted" }
   | { type: "roundStarted"; round: number }
   | { type: "textDelta"; round: number; content: string }
-  | { type: "roundCompleted"; round: number; toolCalls: number }
+  | ({ type: "roundCompleted"; round: number; toolCalls: number } & RoundMetrics)
   | ({ type: "toolCallGenerating" } & ToolCall)
   | ({ type: "toolCallReady" | "toolCallStarted"; arguments: ToolArguments | null } & ToolCall)
   | ({ type: "toolCallFinished"; success: boolean } & ToolCall)

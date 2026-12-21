@@ -5,6 +5,7 @@ use super::{
 };
 use crate::{
     api_config::ApiConfig,
+    context::{ContextConfig, ContextWindow, TokenUsage, estimate_tokens},
     llm::responses::tool_output_item,
     session::Exchange,
     tools::{ToolOutput, ToolRegistry},
@@ -21,12 +22,27 @@ use async_openai::{
 pub struct ResponsesAdapter {
     client: Client<OpenAIConfig>,
     config: ApiConfig,
+    context: ContextConfig,
 }
 
 impl ResponsesAdapter {
     pub fn new(client: Client<OpenAIConfig>, config: ApiConfig) -> Self {
-        Self { client, config }
+        Self {
+            client,
+            config,
+            context: ContextConfig::default(),
+        }
     }
+
+    pub fn with_context(mut self, context: ContextConfig) -> Self {
+        self.context = context;
+        self
+    }
+}
+
+fn protocol_tokens(value: &(impl serde::Serialize + ?Sized)) -> Result<usize, AgentError> {
+    let json = serde_json::to_string(value).map_err(|_| AgentError::RequestBuild)?;
+    Ok(estimate_tokens(&json))
 }
 
 struct ResponsesRun {
@@ -34,6 +50,9 @@ struct ResponsesRun {
     model: String,
     tools: Vec<Tool>,
     history: Vec<InputItem>,
+    window: ContextWindow,
+    // Items from the latest completed response are counted with their tool results.
+    counted_items: usize,
 }
 
 impl AgentModel for ResponsesAdapter {
@@ -43,6 +62,16 @@ impl AgentModel for ResponsesAdapter {
         tools: &ToolRegistry,
         exchanges: &[Exchange],
     ) -> Result<Box<dyn ModelRun>, AgentError> {
+        let tools = tools.responses_tools();
+        let mut required = 12
+            + estimate_tokens(request.message.trim())
+            + estimate_tokens(self.config.system_prompt.trim());
+        if !tools.is_empty() {
+            required += protocol_tokens(&tools)?;
+        }
+        let window = ContextWindow::new(self.context, exchanges, required)
+            .ok_or(AgentError::ContextExceeded)?;
+        let exchanges = &exchanges[window.stats.omitted_exchanges..];
         let mut history = Vec::with_capacity(exchanges.len() * 2 + 1);
         let mut append = |role, text: &str| {
             history.push(
@@ -62,7 +91,9 @@ impl AgentModel for ResponsesAdapter {
         Ok(Box::new(ResponsesRun {
             adapter: self.clone(),
             model: request.model.clone(),
-            tools: tools.responses_tools(),
+            tools,
+            window,
+            counted_items: history.len(),
             history,
         }))
     }
@@ -78,6 +109,16 @@ impl ModelRun for ResponsesRun {
         for output in outputs {
             self.history
                 .push(tool_output_item(output).map_err(|_| AgentError::Protocol)?);
+        }
+        if self.counted_items < self.history.len() {
+            let extra = protocol_tokens(&self.history[self.counted_items..])?;
+            let previous = self.window.stats.omitted_exchanges;
+            self.window
+                .extend(extra)
+                .ok_or(AgentError::ContextExceeded)?;
+            let removed = self.window.stats.omitted_exchanges - previous;
+            self.history.drain(..2 * removed);
+            self.counted_items = self.history.len();
         }
         let mut request = self
             .adapter
@@ -123,6 +164,16 @@ impl ModelRun for ResponsesRun {
         // store=false requires replaying every output item, including encrypted reasoning.
         self.history
             .extend(response.output.into_iter().map(InputItem::from));
-        Ok(ModelTurn { text, tool_calls })
+        let usage = response.usage.map(|usage| TokenUsage {
+            input_tokens: usage.input_tokens.into(),
+            output_tokens: usage.output_tokens.into(),
+            total_tokens: usage.total_tokens.into(),
+        });
+        Ok(ModelTurn {
+            text,
+            tool_calls,
+            usage,
+            context: Some(self.window.stats),
+        })
     }
 }

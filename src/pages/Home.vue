@@ -7,7 +7,8 @@ import UDropdownMenu from "@nuxt/ui/components/DropdownMenu.vue";
 import UIcon from "@nuxt/ui/components/Icon.vue";
 import USelect from "@nuxt/ui/components/Select.vue";
 import type { DropdownMenuItem } from "@nuxt/ui";
-import { createSession, deleteSession, runAgent, type AgentProgress, type ToolArguments } from "../api/agent";
+import { createSession, deleteSession, runAgent, type AgentProgress, type RoundMetrics, type ToolArguments } from "../api/agent";
+import TokenSummary from "../components/TokenSummary.vue";
 import { currentUser, signOut } from "../state/auth";
 
 defineOptions({ name: "Home" });
@@ -34,7 +35,7 @@ type ToolProgress = {
   status: keyof typeof toolLabels;
   parameters?: { values: ToolArguments; preview: boolean };
 };
-type Round = { number: number; content: string; tools: ToolProgress[] };
+type Round = { number: number; content: string; tools: ToolProgress[]; metrics?: RoundMetrics };
 type Reply = { role: "assistant"; rounds: Round[]; waiting: boolean; cancelled: boolean };
 type Message = { role: "user"; content: string } | Reply;
 type Conversation = {
@@ -132,6 +133,9 @@ function updateReply(reply: Reply, event: AgentProgress) {
   const round = reply.rounds[event.round - 1]!;
   reply.waiting = false;
   switch (event.type) {
+    case "roundCompleted":
+      round.metrics = { usage: event.usage, context: event.context };
+      break;
     case "textDelta":
       round.content += event.content;
       break;
@@ -346,6 +350,7 @@ async function scrollMessages() {
               </div>
               <p v-if="message.waiting" class="text-sm leading-7 text-muted">正在思考…</p>
               <p v-if="message.cancelled" class="mt-1 text-xs text-muted">已停止输出</p>
+              <TokenSummary :rounds="message.rounds" />
             </template>
           </article>
         </section>

@@ -5,7 +5,7 @@ const user = { id: "browser-test-user", email: "browser@example.test", display_n
 async function mockServer(page: Page) {
   const requests: string[] = [];
   const headers = {
-    "access-control-allow-origin": "http://127.0.0.1:1420",
+    "access-control-allow-origin": new URL(test.info().project.use.baseURL!).origin,
     "access-control-allow-methods": "GET, POST, OPTIONS",
     "access-control-allow-headers": "content-type, authorization",
   };
@@ -139,20 +139,28 @@ async function mockTauriResponses(page: Page) {
             return null;
           }
           await advance();
-          emit("roundCompleted", { round: 1, toolCalls: 1 });
+          emit("roundCompleted", { round: 1, toolCalls: 1,
+            usage: { inputTokens: 57, outputTokens: 44, totalTokens: 101 },
+            context: { estimatedInputTokens: 70, inputBudget: 500, omittedExchanges: 0 },
+          });
           emit("toolCallStarted", { ...tool, arguments: { operator: "multiply", arg1: 2, arg2: 3 } });
           await advance();
           emit("toolCallFinished", { ...tool, success: true });
           emit("roundStarted", { round: 2 });
           emit("textDelta", { round: 2, content: "结果是 6" });
-          emit("roundCompleted", { round: 2, toolCalls: 0 });
+          emit("roundCompleted", { round: 2, toolCalls: 0,
+            usage: { inputTokens: 183, outputTokens: 16, totalTokens: 199 },
+            context: { estimatedInputTokens: 204, inputBudget: 500, omittedExchanges: 2 },
+          });
           emit("runCompleted", { rounds: 2, toolCalls: 1 });
           callback({ index, end: true });
           return "结果是 6";
         }
         if (args.message === "计算" || args.message === "停止计算") {
           emit("textDelta", { round: 1, content: "先计算" });
-          emit("roundCompleted", { round: 1, toolCalls: 2 });
+          emit("roundCompleted", { round: 1, toolCalls: 2,
+            usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 }, context: null,
+          });
           for (const callId of ["a", "b"]) {
             const tool = { round: 1, name: "calculator", callId };
             emit("toolCallStarted", {
@@ -166,7 +174,7 @@ async function mockTauriResponses(page: Page) {
           }
           emit("roundStarted", { round: 2 });
           emit("textDelta", { round: 2, content: "结果" });
-          emit("roundCompleted", { round: 2, toolCalls: 0 });
+          emit("roundCompleted", { round: 2, toolCalls: 0, usage: null, context: null });
           emit("runCompleted", { rounds: 2, toolCalls: 2 });
           callback({ index, end: true });
           return "结果是 6";
@@ -178,7 +186,9 @@ async function mockTauriResponses(page: Page) {
           callback({ index, end: true });
           return null;
         }
-        emit("roundCompleted", { round: 1, toolCalls: 0 });
+        emit("roundCompleted", { round: 1, toolCalls: 0, usage: null,
+          context: { estimatedInputTokens: 50, inputBudget: 500, omittedExchanges: 0 },
+        });
         emit("runCompleted", { rounds: 1, toolCalls: 0 });
         callback({ index, end: true });
         return "模拟回复";
@@ -199,6 +209,7 @@ test("chat sends the selected model to Tauri and preserves partial replies", asy
   await input.fill(" 你好 ");
   await send.click();
   await expect(page.getByRole("log")).toContainText("模拟回复");
+  await expect(page.getByRole("log")).toContainText("Token 用量未上报");
   await selector.click();
   await expect(page.getByRole("option")).toHaveCount(2);
   await page.getByRole("option", { name: "qwen3.8-max" }).click();
@@ -296,6 +307,12 @@ test("a single tool row progresses before execution and settles on stop or inter
   await expect(tool.locator("dl > div")).toHaveText(["operator = multiply", "arg1 = 2", "arg2 = 3"]);
   expect(await tool.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
   await expect(replies.first()).toContainText("结果是 6");
+  const summary = replies.first().locator("summary");
+  await expect(summary).toHaveText("300 Token · 输入 240 · 输出 60");
+  await expect(replies.first()).toContainText("本轮已省略最早的 2 组问答");
+  await summary.click();
+  await expect(replies.first().getByText("预估输入 204 / 500 Token")).toBeVisible();
+  expect(await summary.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
 
   await input.fill("停止准备");
   await button.click();
@@ -328,6 +345,7 @@ test("chat groups tools by round, reconciles the answer and stops running tools"
   await expect(tools.nth(0).locator("dd")).toHaveText(["divide", "-1.5", "0"]);
   await expect(tools.nth(1).locator("dd")).toHaveText(["multiply", "2", "3"]);
   await expect(replies.first().locator('[data-round="2"]')).toHaveText("结果是 6");
+  await expect(replies.first().locator("summary")).toContainText("仅 1/2 轮已上报");
   await input.fill("停止计算");
   await send.click();
   const tool = replies.nth(1).locator("[data-tool]");

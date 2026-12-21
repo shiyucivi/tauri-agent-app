@@ -1,4 +1,5 @@
 use super::AgentError;
+use crate::context::{ContextStats, TokenUsage};
 use uuid::Uuid;
 
 /// Only tool-approved argument fields are exposed. Results stay private.
@@ -41,6 +42,8 @@ pub enum AgentEvent {
         run_id: Uuid,
         round: usize,
         tool_calls: usize,
+        usage: Option<TokenUsage>,
+        context: Option<ContextStats>,
     },
     ToolCallStarted {
         run_id: Uuid,

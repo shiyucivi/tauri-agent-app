@@ -234,6 +234,19 @@ async fn desktop_agent_streams_rounds_and_calculator_without_private_arguments()
     assert!(events[3].get("arguments").is_none());
     assert_eq!(events[4]["arguments"], preview);
     assert_eq!(
+        events[5]["usage"],
+        json!({"inputTokens":57,"outputTokens":44,"totalTokens":101})
+    );
+    assert_eq!(events[5]["context"]["omittedExchanges"], 0);
+    assert!(
+        events[10]["context"]["estimatedInputTokens"]
+            .as_u64()
+            .unwrap()
+            > events[5]["context"]["estimatedInputTokens"]
+                .as_u64()
+                .unwrap()
+    );
+    assert_eq!(
         events[6]["arguments"],
         json!({"operator":"multiply","arg1":2,"arg2":3})
     );

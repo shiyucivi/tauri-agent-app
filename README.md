@@ -113,7 +113,17 @@ cargo run --manifest-path src-tauri/Cargo.toml --example agent_translate
 - Vue 在首次发送时调用 `session_create`，后续只传 `sessionId`、当前消息、所选模型和事件通道。侧边栏使用首条消息作为标题，按最近发送顺序排列。确认删除后调用 `session_delete`。
 - `src-tauri/src/session/manager.rs` 按窗口隔离会话。`SessionManager::begin` 独占当前会话，同一会话同时只能运行一个任务。取消只影响当前任务，删除或刷新时会中止相应会话的运行。
 - 成功后 `SessionTurn::commit` 追加一对 `Exchange`，包含用户原文和最终回答。失败、取消或事件通道断开时不提交。页面保留已显示的片段，模型只收到已提交的问答。切换模型仍保留当前会话上下文。
-- `ResponsesAdapter` 依次构建此前的 user / assistant 消息，再追加当前问题。工具调用、工具返回值和加密推理项只在同一次运行中回放。当前按顺序发送全部成功问答，尚未做 Token 预算、上下文压缩或数据库持久化。
+- `ResponsesAdapter` 按时间顺序发送预算内的历史问答，再追加当前问题。工具调用、工具返回值和加密推理项只在同一次运行中回放。
+
+### Context 上下文和 Token 用量
+
+Session 保存完整的成功问答。每次发送时，`context/builder.rs` 从最近的问答往前选取能放入预算的连续历史。假设历史还可用 3,500 Token，最近三组从新到旧分别需要 900、1,400 和 1,600 Token，则只回放最近两组。下一次发送会重新选择，省略的消息仍在会话中。
+
+- 默认本地窗口为 65,536 Token，预留输出 8,192，输入预算为 57,344。可用 `ResponsesAdapter::with_context(ContextConfig { window_tokens: 32_768, reserved_output_tokens: 4_096 })` 调整。两个桌面模型共用默认值，预留量只参与本地预算计算，未设置服务端输出上限。
+- 系统指令、工具定义和当前问题优先占用预算。每次工具执行后，下一轮会把新增的模型协议项与工具结果一起计入，必要时再移除最早的完整问答。如果当前任务本身超预算，返回 `ContextExceeded` 并停止发送后续请求。已执行的工具操作不会回滚。
+- `context/token_counter.rs` 使用字符权重估算，另计消息开销和序列化的工具数据。估算与模型分词可能有偏差，尤其是代码、符号和加密内容。此策略不调用摘要模型，也不修改历史原文。
+- 回复下方显示这次发送中已完成轮次的服务端用量。展开可查看各轮输入、输出以及本地预估输入与预算。历史重复发送时每轮都计入用量，所以多轮合计可能超过单次请求预算。仅部分轮次有 `usage` 时会标明覆盖范围，全部缺失时显示未上报。
+- Rust 的 `ModelTurn` 与 `AgentEvent::RoundCompleted` 提供单轮 `usage` 和 `context`。成功返回的 `AgentResult.usage` 汇总已上报的轮次，配合 `reported_rounds` 和 `rounds` 判断是否完整。统计不包含未完成、拒答或中断的请求。
 
 ### 桌面端调用
 

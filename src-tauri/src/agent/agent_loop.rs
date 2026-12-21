@@ -73,6 +73,8 @@ pub(super) async fn run(
     let mut model = runtime.model.start(&request, &runtime.tools, history)?;
     let mut outputs = Vec::new();
     let mut seen = HashSet::new();
+    let mut usage = None;
+    let mut reported_rounds = 0;
     for round in 1..=config.max_rounds {
         check_active()?;
         events.emit(AgentEvent::RoundStarted { run_id, round });
@@ -87,10 +89,16 @@ pub(super) async fn run(
         let turn = model.next(outputs, &round_events).await;
         check_active()?;
         let turn = turn?;
+        if let Some(tokens) = turn.usage {
+            *usage.get_or_insert_default() += tokens;
+            reported_rounds += 1;
+        }
         events.emit(AgentEvent::RoundCompleted {
             run_id,
             round,
             tool_calls: turn.tool_calls.len(),
+            usage: turn.usage,
+            context: turn.context,
         });
         check_active()?;
         if turn.tool_calls.is_empty() {
@@ -104,6 +112,8 @@ pub(super) async fn run(
                 rounds: round,
                 tool_calls: seen.len(),
                 elapsed: started.elapsed(),
+                usage,
+                reported_rounds,
             });
         }
         if round == config.max_rounds {

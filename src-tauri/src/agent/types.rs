@@ -1,3 +1,4 @@
+use crate::context::TokenUsage;
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -28,4 +29,7 @@ pub struct AgentResult {
     pub rounds: usize,
     pub tool_calls: usize,
     pub elapsed: Duration,
+    /// Sum of rounds with provider telemetry, absent if none reported it.
+    pub usage: Option<TokenUsage>,
+    pub reported_rounds: usize,
 }
