@@ -17,9 +17,17 @@ const errors = {
 
 type ToolCall = { round: number; callId: string; name: string };
 export type ToolArguments = Record<string, unknown>;
+type TokenUsage = { inputTokens: number; outputTokens: number; totalTokens: number };
 export type RoundMetrics = {
-  usage: { inputTokens: number; outputTokens: number; totalTokens: number } | null;
-  context: { estimatedInputTokens: number; inputBudget: number; omittedExchanges: number } | null;
+  usage: TokenUsage | null;
+  context: {
+    estimatedInputTokens: number;
+    inputBudget: number;
+    omittedExchanges: number;
+    summarizedExchanges: number;
+    summaryTokens: number;
+    summaryUsage: { requests: number; reported: number; tokens: TokenUsage };
+  } | null;
 };
 export type AgentProgress = { runId: string } & (
   | { type: "runStarted" }

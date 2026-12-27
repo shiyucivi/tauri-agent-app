@@ -150,7 +150,9 @@ async function mockTauriResponses(page: Page) {
           emit("textDelta", { round: 2, content: "结果是 6" });
           emit("roundCompleted", { round: 2, toolCalls: 0,
             usage: { inputTokens: 183, outputTokens: 16, totalTokens: 199 },
-            context: { estimatedInputTokens: 204, inputBudget: 500, omittedExchanges: 2 },
+            context: { estimatedInputTokens: 204, inputBudget: 500, omittedExchanges: 3,
+              summarizedExchanges: 3, summaryTokens: 60,
+              summaryUsage: { requests: 1, reported: 1, tokens: { inputTokens: 300, outputTokens: 30, totalTokens: 330 } } },
           });
           emit("runCompleted", { rounds: 2, toolCalls: 1 });
           callback({ index, end: true });
@@ -308,10 +310,12 @@ test("a single tool row progresses before execution and settles on stop or inter
   expect(await tool.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
   await expect(replies.first()).toContainText("结果是 6");
   const summary = replies.first().locator("summary");
-  await expect(summary).toHaveText("300 Token · 输入 240 · 输出 60");
-  await expect(replies.first()).toContainText("本轮已省略最早的 2 组问答");
+  await expect(summary).toHaveText("630 Token · 输入 540 · 输出 90");
+  await expect(replies.first()).toContainText("本轮摘要覆盖 3 组旧问答");
   await summary.click();
   await expect(replies.first().getByText("预估输入 204 / 500 Token")).toBeVisible();
+  await expect(replies.first().getByText("含摘要 60 Token")).toBeVisible();
+  await expect(replies.first().getByText("生成摘要 · 1 次请求 · 输入 300 · 输出 30")).toBeVisible();
   expect(await summary.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
 
   await input.fill("停止准备");

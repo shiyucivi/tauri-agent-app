@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{
     api_config::ApiConfig,
-    context::{ContextConfig, ContextWindow, TokenUsage, estimate_tokens},
+    context::{Compressor, ContextConfig, ContextWindow, SummaryCache, estimate_tokens, usage},
     llm::responses::tool_output_item,
     session::Exchange,
     tools::{ToolOutput, ToolRegistry},
@@ -23,6 +23,7 @@ pub struct ResponsesAdapter {
     client: Client<OpenAIConfig>,
     config: ApiConfig,
     context: ContextConfig,
+    cache: Option<SummaryCache>,
 }
 
 impl ResponsesAdapter {
@@ -31,11 +32,17 @@ impl ResponsesAdapter {
             client,
             config,
             context: ContextConfig::default(),
+            cache: None,
         }
     }
 
     pub fn with_context(mut self, context: ContextConfig) -> Self {
         self.context = context;
+        self
+    }
+
+    pub(crate) fn with_session_cache(mut self, cache: SummaryCache) -> Self {
+        self.cache = Some(cache);
         self
     }
 }
@@ -45,23 +52,24 @@ fn protocol_tokens(value: &(impl serde::Serialize + ?Sized)) -> Result<usize, Ag
     Ok(estimate_tokens(&json))
 }
 
-struct ResponsesRun {
+struct ResponsesRun<'a> {
     adapter: ResponsesAdapter,
     model: String,
     tools: Vec<Tool>,
     history: Vec<InputItem>,
-    window: ContextWindow,
+    window: ContextWindow<'a>,
+    compressor: Compressor,
     // Items from the latest completed response are counted with their tool results.
     counted_items: usize,
 }
 
 impl AgentModel for ResponsesAdapter {
-    fn start(
+    fn start<'a>(
         &self,
         request: &AgentRequest,
         tools: &ToolRegistry,
-        exchanges: &[Exchange],
-    ) -> Result<Box<dyn ModelRun>, AgentError> {
+        exchanges: &'a [Exchange],
+    ) -> Result<Box<dyn ModelRun + 'a>, AgentError> {
         let tools = tools.responses_tools();
         let mut required = 12
             + estimate_tokens(request.message.trim())
@@ -93,6 +101,7 @@ impl AgentModel for ResponsesAdapter {
             model: request.model.clone(),
             tools,
             window,
+            compressor: Compressor::new(self.cache.clone().unwrap_or_default()),
             counted_items: history.len(),
             history,
         }))
@@ -100,7 +109,7 @@ impl AgentModel for ResponsesAdapter {
 }
 
 #[async_trait::async_trait]
-impl ModelRun for ResponsesRun {
+impl ModelRun for ResponsesRun<'_> {
     async fn next(
         &mut self,
         outputs: Vec<ToolOutput>,
@@ -110,20 +119,51 @@ impl ModelRun for ResponsesRun {
             self.history
                 .push(tool_output_item(output).map_err(|_| AgentError::Protocol)?);
         }
+        let previous = self.window.stats.omitted_exchanges;
+        self.window.stats.summary_usage = Default::default();
         if self.counted_items < self.history.len() {
             let extra = protocol_tokens(&self.history[self.counted_items..])?;
-            let previous = self.window.stats.omitted_exchanges;
             self.window
                 .extend(extra)
                 .ok_or(AgentError::ContextExceeded)?;
-            let removed = self.window.stats.omitted_exchanges - previous;
-            self.history.drain(..2 * removed);
-            self.counted_items = self.history.len();
         }
+        if let Some((covered, budget)) = self.window.summary_plan() {
+            let summary = self
+                .compressor
+                .compress(
+                    &self.adapter.client,
+                    self.model.trim(),
+                    &self.window.history[..covered],
+                    self.window.stats.input_budget,
+                    budget,
+                    &mut self.window.stats.summary_usage,
+                )
+                .await;
+            if let Some(text) = summary {
+                self.window.install_summary(covered, text);
+            }
+        }
+        let removed = self.window.stats.omitted_exchanges - previous;
+        self.history.drain(..2 * removed);
+        self.counted_items = self.history.len();
+        // Keep the summary outside the replay log so it cannot shift pair
+        // boundaries or be counted again as a model/tool result.
+        let mut input = Vec::with_capacity(self.history.len() + 1);
+        if !self.window.summary.is_empty() {
+            input.push(
+                EasyInputMessage {
+                    role: Role::Assistant,
+                    content: self.window.summary.as_str().into(),
+                    ..Default::default()
+                }
+                .into(),
+            );
+        }
+        input.extend(self.history.iter().cloned());
         let mut request = self
             .adapter
             .config
-            .response_request(&self.model, self.history.clone())
+            .response_request(&self.model, input)
             .map_err(|_| AgentError::RequestBuild)?;
         if !self.tools.is_empty() {
             request.tools(self.tools.clone());
@@ -162,13 +202,9 @@ impl ModelRun for ResponsesRun {
             text = Some(streamed);
         }
         // store=false requires replaying every output item, including encrypted reasoning.
+        let usage = usage(&response);
         self.history
             .extend(response.output.into_iter().map(InputItem::from));
-        let usage = response.usage.map(|usage| TokenUsage {
-            input_tokens: usage.input_tokens.into(),
-            output_tokens: usage.output_tokens.into(),
-            total_tokens: usage.total_tokens.into(),
-        });
         Ok(ModelTurn {
             text,
             tool_calls,

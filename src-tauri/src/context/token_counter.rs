@@ -18,15 +18,15 @@ impl std::ops::AddAssign for TokenUsage {
 /// Approximate mixed text without downloading a vocabulary. Give punctuation,
 /// CJK characters and non-BMP symbols more weight than Latin word fragments.
 pub fn estimate_tokens(text: &str) -> usize {
-    let mut units = 0usize;
-    for c in text.chars() {
-        units += match c {
-            'a'..='z' | 'A'..='Z' | '0'..='9' | ' ' => 1,
-            '\u{10000}'.. => 6,
-            _ => 3,
-        };
+    text.chars().map(token_units).sum::<usize>().div_ceil(3)
+}
+
+pub(super) fn token_units(c: char) -> usize {
+    match c {
+        'a'..='z' | 'A'..='Z' | '0'..='9' | ' ' => 1,
+        '\u{10000}'.. => 6,
+        _ => 3,
     }
-    units.div_ceil(3)
 }
 
 #[cfg(test)]

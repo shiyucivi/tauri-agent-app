@@ -186,7 +186,10 @@ async fn prunes_history_again_after_tools_and_reports_only_known_usage() {
     let mut second = response(json!("ok"));
     second["usage"] = Value::Null;
     let (url, server) = mock_responses(vec![
+        ok(response(json!("青竹阶段摘要"))),
+        ok(response(json!("项目代号青竹"))),
         sse(vec![completed(first)]),
+        ok(response(json!("项目代号青竹，结果是 56"))),
         sse(vec![completed(second)]),
     ])
     .await;
@@ -202,7 +205,12 @@ async fn prunes_history_again_after_tools_and_reports_only_known_usage() {
         ToolRegistry::new(),
         AgentConfig::default(),
     );
-    let history = ["旧".repeat(2000), "中".repeat(1100), "最近".into()].map(|user| Exchange {
+    let history = [
+        format!("项目代号青竹。{}", "旧".repeat(2000)),
+        format!("结果是 56。{}", "中".repeat(1100)),
+        "最近".into(),
+    ]
+    .map(|user| Exchange {
         user,
         assistant: "好".into(),
     });
@@ -213,7 +221,11 @@ async fn prunes_history_again_after_tools_and_reports_only_known_usage() {
         .unwrap();
     assert_eq!(result.reported_rounds, 1);
     assert_eq!(result.usage.unwrap().total_tokens, 101);
+    assert_eq!(result.summary_usage.requests, 3);
+    assert_eq!(result.summary_usage.reported, 3);
+    assert_eq!(result.summary_usage.tokens.total_tokens, 303);
     let events = events.0.into_inner().unwrap();
+    assert!(!serde_json::to_string(&events).unwrap().contains("青竹"));
     let rounds = events
         .iter()
         .filter_map(|event| match event {
@@ -224,6 +236,8 @@ async fn prunes_history_again_after_tools_and_reports_only_known_usage() {
             } => {
                 assert_eq!(context.input_budget, 1400);
                 assert!(context.estimated_input_tokens <= context.input_budget);
+                assert_eq!(context.summarized_exchanges, context.omitted_exchanges);
+                assert!((1..=175).contains(&context.summary_tokens));
                 Some((context.omitted_exchanges, usage.is_some()))
             }
             _ => None,
@@ -231,15 +245,109 @@ async fn prunes_history_again_after_tools_and_reports_only_known_usage() {
         .collect::<Vec<_>>();
     assert_eq!(rounds, [(1, true), (2, false)]);
     let requests = server.await.unwrap();
-    let first = &requests[0].1["input"];
-    assert_eq!(first.as_array().unwrap().len(), 5);
-    assert_eq!(first[0]["content"], history[1].user);
-    let second = &requests[1].1["input"];
-    assert_eq!(second[0]["content"], "最近");
-    assert_eq!(second[1]["content"], "好");
-    assert_eq!(second[2]["content"], "追问");
-    assert_eq!(second[4]["call_id"], "a");
-    assert_eq!(tool_result(&second[5], "a")["success"], false);
+    for index in [0, 1, 3] {
+        let req = &requests[index].1;
+        assert_eq!(req["model"], "test-model");
+        assert_eq!(req["stream"], false);
+        assert_eq!(req["store"], false);
+        assert!(req.get("tools").is_none());
+        assert!(req["max_output_tokens"].as_u64().unwrap() <= 175);
+        let source = req["input"].as_str().unwrap();
+        assert!(
+            !source.contains("最近") && !source.contains("追问") && !source.contains("unknown")
+        );
+        assert!(
+            tauri_agent_app_lib::context::estimate_tokens(source)
+                + tauri_agent_app_lib::context::estimate_tokens(
+                    req["instructions"].as_str().unwrap()
+                )
+                + 12
+                <= 1400
+        );
+    }
+    assert!(
+        requests[1].1["input"]
+            .as_str()
+            .unwrap()
+            .contains("青竹阶段摘要")
+    );
+    let update = requests[3].1["input"].as_str().unwrap();
+    assert!(
+        update.contains("项目代号青竹") && update.contains("结果是 56") && !update.contains("旧旧")
+    );
+    let first = &requests[2].1["input"];
+    assert_eq!(first.as_array().unwrap().len(), 6);
+    assert_eq!(first[0]["role"], "assistant");
+    let summary = first[0]["content"].as_str().unwrap();
+    assert!(summary.contains("项目代号青竹"));
+    assert!(!summary.contains("56"));
+    assert_eq!(first[1]["content"], history[1].user);
+    let second = &requests[4].1["input"];
+    assert_eq!(second.as_array().unwrap().len(), 7);
+    let summary = second[0]["content"].as_str().unwrap();
+    assert_eq!(summary.matches("青竹").count(), 1);
+    assert!(summary.contains("结果是 56"));
+    assert_eq!(second[1]["content"], "最近");
+    assert_eq!(second[2]["content"], "好");
+    assert_eq!(second[3]["content"], "追问");
+    assert_eq!(second[5]["call_id"], "a");
+    assert_eq!(tool_result(&second[6], "a")["success"], false);
+}
+
+#[tokio::test]
+async fn broken_summaries_fall_back_without_changing_recent_messages_or_dispatching_tools() {
+    let mut refusal = response(json!("ignored"));
+    refusal["output"][0]["content"] = json!([{"type":"refusal","refusal":"declined"}]);
+    let mut unexpected = response(json!("bad"));
+    unexpected["output"]
+        .as_array_mut()
+        .unwrap()
+        .push(call("x", "calculator", json!({})));
+    for failure in [
+        ok(refusal),
+        ok(unexpected),
+        ok(response(json!(""))),
+        ok(response(json!("长".repeat(500)))),
+        (
+            "400 Bad Request".into(),
+            "application/json".into(),
+            "{}".into(),
+        ),
+    ] {
+        let (url, server) =
+            mock_responses(vec![failure, sse(vec![completed(response(json!("ok")))])]).await;
+        let api = config(url);
+        let adapter =
+            ResponsesAdapter::new(api.create_client().unwrap(), api).with_context(ContextConfig {
+                window_tokens: 1600,
+                reserved_output_tokens: 200,
+            });
+        let history = ["过".repeat(1000), "近".repeat(600)].map(|user| Exchange {
+            user,
+            assistant: "好".into(),
+        });
+        let agent = AgentRuntime::new(
+            Arc::new(adapter),
+            ToolRegistry::new(),
+            AgentConfig::default(),
+        );
+        let result = agent
+            .run_with_history(
+                request("追问"),
+                &history,
+                CancellationToken::new(),
+                &TracingEventSink,
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.summary_usage.requests, 1);
+        assert_eq!(result.tool_calls, 0);
+        assert_eq!(result.answer, "ok");
+        let requests = server.await.unwrap();
+        let input = &requests[1].1["input"];
+        assert_eq!(input.as_array().unwrap().len(), 3);
+        assert_eq!(input[0]["content"], history[1].user);
+    }
 }
 
 #[tokio::test]
@@ -341,6 +449,54 @@ async fn disconnect_after_a_tool_item_never_dispatches_the_write() {
         ] if call_id == "write" && name == "text_writer"
     ));
     server.await.unwrap();
+}
+
+#[tokio::test]
+async fn stopping_during_summarization_drops_the_request_without_starting_chat() {
+    use tokio::{io::AsyncReadExt, net::TcpListener};
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let api = config(format!("http://{}/v1", listener.local_addr().unwrap()));
+        let adapter =
+            ResponsesAdapter::new(api.create_client().unwrap(), api).with_context(ContextConfig {
+                window_tokens: 1600,
+                reserved_output_tokens: 200,
+            });
+        let agent = AgentRuntime::new(
+            Arc::new(adapter),
+            ToolRegistry::new(),
+            AgentConfig::default(),
+        );
+        let cancel = CancellationToken::new();
+        let events = Events::default();
+        let history = [Exchange {
+            user: "历史".repeat(800),
+            assistant: "好".into(),
+        }];
+        let server = async {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            socket.read_exact(&mut [0u8; 1]).await.unwrap();
+            cancel.cancel();
+            let mut data = Vec::new();
+            socket.read_to_end(&mut data).await.unwrap();
+            assert!(String::from_utf8_lossy(&data).contains("\"stream\":false"));
+        };
+        let (result, ()) = tokio::join!(
+            agent.run_with_history(request("追问"), &history, cancel.clone(), &events),
+            server,
+        );
+        assert_eq!(result.unwrap_err(), AgentError::Cancelled);
+        assert!(matches!(
+            events.0.into_inner().unwrap().as_slice(),
+            [
+                AgentEvent::RunStarted { .. },
+                AgentEvent::RoundStarted { .. },
+                AgentEvent::RunCancelled { .. }
+            ]
+        ));
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]

@@ -33,7 +33,7 @@ pub(crate) struct ModelState {
 struct ModelEndpoint {
     client: Client<OpenAIConfig>,
     config: ApiConfig,
-    agent: AgentRuntime,
+    adapter: ResponsesAdapter,
 }
 
 impl ModelState {
@@ -41,14 +41,11 @@ impl ModelState {
         let endpoint = config
             .create_client()
             .map(|client| {
-                let mut tools = ToolRegistry::new();
-                tools.register(Calculator).expect("unique desktop tool");
                 let adapter = ResponsesAdapter::new(client.clone(), config.clone());
-                let agent = AgentRuntime::new(Arc::new(adapter), tools, AgentConfig::default());
                 ModelEndpoint {
                     client,
                     config,
-                    agent,
+                    adapter,
                 }
             })
             .map_err(|error| {
@@ -96,7 +93,7 @@ impl ModelState {
         channel: Channel<AgentEvent>,
     ) -> Result<Option<String>, InvokeError> {
         validate_desktop_model(&request.model)?;
-        let agent = &self.endpoint()?.agent;
+        let mut adapter = self.endpoint()?.adapter.clone();
         let turn = session_id
             .map(|id| self.sessions.begin(label, id))
             .transpose()
@@ -105,6 +102,12 @@ impl ModelState {
             .as_ref()
             .map(|turn| turn.cancellation())
             .unwrap_or_default();
+        if let Some(turn) = &turn {
+            adapter = adapter.with_session_cache(turn.summary.clone());
+        }
+        let mut tools = ToolRegistry::new();
+        tools.register(Calculator).expect("unique desktop tool");
+        let agent = AgentRuntime::new(Arc::new(adapter), tools, AgentConfig::default());
         let id = (label.to_owned(), channel.id());
         self.register_stream(id.clone(), cancellation.clone())?;
         let sink = TauriEventSink {

@@ -119,15 +119,25 @@ cargo run --manifest-path src-tauri/Cargo.toml --example agent_translate
 
 Session 保存完整的成功问答。每次发送时，`context/builder.rs` 从最近的问答往前选取能放入预算的连续历史。假设历史还可用 3,500 Token，最近三组从新到旧分别需要 900、1,400 和 1,600 Token，则只回放最近两组。下一次发送会重新选择，省略的消息仍在会话中。
 
-- 默认本地窗口为 65,536 Token，预留输出 8,192，输入预算为 57,344。可用 `ResponsesAdapter::with_context(ContextConfig { window_tokens: 32_768, reserved_output_tokens: 4_096 })` 调整。两个桌面模型共用默认值，预留量只参与本地预算计算，未设置服务端输出上限。
+- 默认本地窗口为 65,536 Token，预留输出 8,192，输入预算为 57,344。可用 `ResponsesAdapter::with_context(ContextConfig { window_tokens: 32_768, reserved_output_tokens: 4_096 })` 调整。两个桌面模型共用默认值，主对话的输出预留量只参与本地预算计算。辅助摘要请求会单独限制输出。
 - 系统指令、工具定义和当前问题优先占用预算。每次工具执行后，下一轮会把新增的模型协议项与工具结果一起计入，必要时再移除最早的完整问答。如果当前任务本身超预算，返回 `ContextExceeded` 并停止发送后续请求。已执行的工具操作不会回滚。
-- `context/token_counter.rs` 使用字符权重估算，另计消息开销和序列化的工具数据。估算与模型分词可能有偏差，尤其是代码、符号和加密内容。此策略不调用摘要模型，也不修改历史原文。
+- `context/token_counter.rs` 使用字符权重估算，另计消息开销和序列化的工具数据。估算与模型分词可能有偏差，尤其是代码、符号和加密内容。
 - 回复下方显示这次发送中已完成轮次的服务端用量。展开可查看各轮输入、输出以及本地预估输入与预算。历史重复发送时每轮都计入用量，所以多轮合计可能超过单次请求预算。仅部分轮次有 `usage` 时会标明覆盖范围，全部缺失时显示未上报。
 - Rust 的 `ModelTurn` 与 `AgentEvent::RoundCompleted` 提供单轮 `usage` 和 `context`。成功返回的 `AgentResult.usage` 汇总已上报的轮次，配合 `reported_rounds` 和 `rounds` 判断是否完整。统计不包含未完成、拒答或中断的请求。
 
+### 旧问答的滚动摘要
+
+历史可以完整放入窗口时，不发起摘要请求。超出预算后，`context/builder.rs` 选择需要压缩的旧问答，`context/compressor.rs` 把这些历史原文发送到当前选中的模型生成摘要。这会增加请求延迟和 Token 费用。辅助请求使用独立的摘要指令、`stream: false` 和 `store: false`，不提供工具，也不发送当前问题和当前任务的工具记录。输出经校验后作为一条 assistant 历史消息放在近期原文之前。摘要可能遗漏或误述信息，Session 中的原始问答始终保留。
+
+摘要最多占输入预算的八分之一且不超过 1,024 个预估 Token（含提示和消息开销）。余量不足时可以把窗口内较早的问答纳入摘要，保留最近一组能放下的完整问答。长历史优先按问答边界分批，单组过长时按 UTF-8 字符边界拆分。每次发送最多额外请求 4 次摘要，不占用主对话轮次。预算不足、请求失败、拒答、未完成、返回工具调用、空文本或摘要过长时，保留原滑动窗口能容纳的完整问答。手动停止会中止整个任务。
+
+每个桌面会话在内存里缓存最近一次完整摘要及其覆盖的前缀长度。同模型且覆盖范围不变时，能放下的摘要直接复用。覆盖范围扩大时只合并原摘要和新增旧问答。切换模型或覆盖范围缩小时重新从原文生成。工具返回后会重新检查预算。缓存不作为问答写入历史，删除会话时一同释放。独立的 `run_with_history` 调用之间不共享缓存。
+
+回复下方的合计包含已完成主轮次和对应辅助请求已上报的用量。展开可看生成摘要的请求次数和实际输入输出。Rust 的 `AgentResult.summary_usage` 单独累计辅助请求，`AgentResult.usage` 保留主轮次用量。`context.summaryTokens` 是摘要放进主请求占用的预估空间，已包含在 `estimatedInputTokens` 内，不再次累加。主轮次中断或失败时没有 `RoundCompleted`，该轮已产生的摘要费用可能未显示。
+
 ### 桌面端调用
 
-1. `Home.vue` 调用 `src/api/agent.ts` 的 `runAgent(model, message, onProgress, signal, sessionId)`。每次发送创建独立的 Tauri Channel，调用 `agent_run`。Rust 复用桌面客户端和 `AgentRuntime`。省略 `sessionId` 可运行独立任务。
+1. `Home.vue` 调用 `src/api/agent.ts` 的 `runAgent(model, message, onProgress, signal, sessionId)`。每次发送创建独立的 Tauri Channel，调用 `agent_run`。Rust 复用桌面客户端，每次按当前会话组装 `AgentRuntime`。省略 `sessionId` 可运行独立任务。
 2. `TauriEventSink` 实现 `AgentEventSink`，把事件按 camelCase 发送给当前窗口。聊天页按 `round` 组织内容，按 `callId` 更新工具状态和参数。工具通过 `Tool::display_arguments` 指定可展示的字段，默认不公开。计算器展示 `operator`、`arg1` 和 `arg2`，文件工具只公开授权的逻辑文件名。原始参数分片、文件正文和工具返回值不会通过工具事件发送，默认日志不记录参数。
 3. `runStarted` 表示任务已登记。点击停止或离开页面时，前端通过 `agent_cancel` 传入 `channelId`，Rust 按窗口和通道查找取消令牌。若提前点击停止，前端会在收到登记事件后立即发出取消请求。
 4. 成功时前端等待 `runCompleted` 和命令返回的最终答案，用答案校正最后一轮。取消和运行错误分别通过 `runCancelled` 和 `runFailed` 通知，命令返回 `null`。配置、模型选择或 IPC 错误由命令直接报告。

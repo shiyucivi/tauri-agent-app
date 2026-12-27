@@ -1,5 +1,6 @@
 use thiserror::Error;
 
+#[derive(serde::Serialize)]
 pub struct Exchange {
     pub user: String,
     pub assistant: String,

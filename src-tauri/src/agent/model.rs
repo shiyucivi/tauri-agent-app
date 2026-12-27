@@ -38,12 +38,12 @@ pub trait ModelEventSink: Send + Sync {
 
 /// Each task gets a fresh run seeded with successful exchanges from its session.
 pub trait AgentModel: Send + Sync {
-    fn start(
+    fn start<'a>(
         &self,
         request: &AgentRequest,
         tools: &ToolRegistry,
-        history: &[Exchange],
-    ) -> Result<Box<dyn ModelRun>, AgentError>;
+        history: &'a [Exchange],
+    ) -> Result<Box<dyn ModelRun + 'a>, AgentError>;
 }
 
 #[async_trait::async_trait]

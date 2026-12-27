@@ -75,6 +75,7 @@ pub(super) async fn run(
     let mut seen = HashSet::new();
     let mut usage = None;
     let mut reported_rounds = 0;
+    let mut summary_usage = crate::context::SummaryUsage::default();
     for round in 1..=config.max_rounds {
         check_active()?;
         events.emit(AgentEvent::RoundStarted { run_id, round });
@@ -89,6 +90,9 @@ pub(super) async fn run(
         let turn = model.next(outputs, &round_events).await;
         check_active()?;
         let turn = turn?;
+        if let Some(context) = turn.context {
+            summary_usage += context.summary_usage;
+        }
         if let Some(tokens) = turn.usage {
             *usage.get_or_insert_default() += tokens;
             reported_rounds += 1;
@@ -114,6 +118,7 @@ pub(super) async fn run(
                 elapsed: started.elapsed(),
                 usage,
                 reported_rounds,
+                summary_usage,
             });
         }
         if round == config.max_rounds {

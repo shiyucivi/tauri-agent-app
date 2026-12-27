@@ -77,6 +77,103 @@ fn agent_request(message: &str) -> AgentRequest {
 }
 
 #[tokio::test]
+async fn desktop_summary_cache_is_scoped_to_the_session_and_model() {
+    let summary = |text: &str| {
+        (
+            "200 OK".into(),
+            "application/json".into(),
+            response(json!(text)).to_string(),
+        )
+    };
+    let answer = || {
+        let event = json!({"type":"response.completed","sequence_number":1,"response":response(json!("好"))});
+        (
+            "200 OK".into(),
+            "text/event-stream".into(),
+            format!("data: {event}\n\n"),
+        )
+    };
+    let (url, server) = fixtures::mock_responses(vec![
+        summary("甲摘要"),
+        answer(),
+        answer(),
+        summary("乙摘要"),
+        answer(),
+        summary("另一个模型"),
+        answer(),
+    ])
+    .await;
+    let mut state = ModelState::new(config(url));
+    let endpoint = state.endpoint.as_mut().ok().unwrap();
+    endpoint.adapter = endpoint
+        .adapter
+        .clone()
+        .with_context(crate::context::ContextConfig {
+            window_tokens: 3000,
+            reserved_output_tokens: 200,
+        });
+    let a = state.sessions.create("main");
+    let b = state.sessions.create("main");
+    for (id, name) in [(a, "甲"), (b, "乙")] {
+        for text in [name.repeat(1800), "近".repeat(1100)] {
+            assert!(
+                state
+                    .sessions
+                    .begin("main", id)
+                    .unwrap()
+                    .commit(text, "好".into())
+            );
+        }
+    }
+    for (id, model, calls) in [
+        (a, "qwen3.8-max", 1),
+        (a, "qwen3.8-max", 0),
+        (b, "qwen3.8-max", 1),
+        (a, "qwen3.8-flash", 1),
+    ] {
+        let (events, rx) = channel();
+        let request = AgentRequest {
+            model: model.into(),
+            message: "追问".into(),
+        };
+        assert_eq!(
+            state
+                .run_agent("main", Some(id), request, events)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("好")
+        );
+        let event = rx
+            .try_iter()
+            .find(|event| event["type"] == "roundCompleted")
+            .unwrap();
+        assert_eq!(event["context"]["summaryUsage"]["requests"], calls);
+        assert_eq!(event["context"]["summarizedExchanges"], 1);
+    }
+    let requests = server.await.unwrap();
+    for (index, text) in [
+        (1, "甲摘要"),
+        (2, "甲摘要"),
+        (4, "乙摘要"),
+        (6, "另一个模型"),
+    ] {
+        assert!(
+            requests[index].1["input"][0]["content"]
+                .as_str()
+                .unwrap()
+                .contains(text)
+        );
+    }
+    assert_eq!(requests[5].1["model"], "qwen3.8-flash");
+    assert!(requests[0].1.get("tools").is_none());
+    assert_eq!(
+        state.sessions.begin("main", a).unwrap().history()[0].user,
+        "甲".repeat(1800)
+    );
+}
+
+#[tokio::test]
 async fn sessions_replay_only_completed_exchanges_and_allow_model_changes() {
     let success = |text: &str| {
         let event = json!({"type":"response.completed","sequence_number":1,

@@ -1,4 +1,4 @@
-use crate::context::TokenUsage;
+use crate::context::{SummaryUsage, TokenUsage};
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -32,4 +32,6 @@ pub struct AgentResult {
     /// Sum of rounds with provider telemetry, absent if none reported it.
     pub usage: Option<TokenUsage>,
     pub reported_rounds: usize,
+    /// Auxiliary summarization calls, separate from the main model rounds.
+    pub summary_usage: SummaryUsage,
 }

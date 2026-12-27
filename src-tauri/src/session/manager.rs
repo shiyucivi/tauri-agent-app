@@ -1,4 +1,5 @@
 use super::{Exchange, SessionError};
+use crate::context::SummaryCache;
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -13,6 +14,7 @@ pub struct SessionManager {
 }
 
 struct Session {
+    summary: SummaryCache,
     owner: String,
     history: Arc<AsyncMutex<Vec<Exchange>>>,
     lifetime: CancellationToken,
@@ -26,6 +28,7 @@ impl Drop for Session {
 
 /// Holds only this conversation's lock. Dropping an unfinished turn discards it.
 pub struct SessionTurn {
+    pub(crate) summary: SummaryCache,
     history: OwnedMutexGuard<Vec<Exchange>>,
     cancellation: CancellationToken,
 }
@@ -36,6 +39,7 @@ impl SessionManager {
         self.sessions.lock().unwrap().insert(
             id,
             Session {
+                summary: SummaryCache::default(),
                 owner: owner.to_owned(),
                 history: Arc::default(),
                 lifetime: CancellationToken::new(),
@@ -56,6 +60,7 @@ impl SessionManager {
             .try_lock_owned()
             .map_err(|_| SessionError::Busy)?;
         Ok(SessionTurn {
+            summary: session.summary.clone(),
             history,
             cancellation: session.lifetime.child_token(),
         })
