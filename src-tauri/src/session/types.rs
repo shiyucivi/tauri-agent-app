@@ -1,6 +1,6 @@
 use thiserror::Error;
 
-#[derive(serde::Serialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Exchange {
     pub user: String,
     pub assistant: String,

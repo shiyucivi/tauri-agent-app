@@ -1,12 +1,13 @@
+pub mod agent;
 pub mod api_config;
 pub mod commands;
 pub mod context;
+mod database;
 pub mod gaia;
 pub mod llm;
 pub mod models;
 pub mod session;
 pub mod tools;
-pub mod agent;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -20,17 +21,20 @@ pub fn run() {
         ))
         .on_page_load(|webview, payload| {
             if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
-                webview.state::<commands::ModelState>().sessions.clear(webview.label());
+                webview
+                    .state::<commands::ModelState>()
+                    .disconnect(webview.label(), None);
             }
         })
         .invoke_handler(tauri::generate_handler![
-            commands::session_create,
-            commands::session_delete,
-            commands::agent_run,
-            commands::agent_cancel,
-            commands::response_text,
-            commands::response_stream,
-            commands::cancel_response_stream
+            commands::history::session_connect,
+            commands::history::session_refresh,
+            commands::history::session_disconnect,
+            commands::history::session_create,
+            commands::history::session_open,
+            commands::history::session_delete,
+            commands::agent::agent_run,
+            commands::agent::agent_cancel,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

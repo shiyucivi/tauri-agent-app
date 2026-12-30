@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { AuthClient } from "../src/api/auth.ts";
+import { AuthClient } from "../src/api/http/auth.ts";
 
 const user = { id: "user-one", email: "user@example.test", display_name: "Test", created_at: "2026-11-29T00:00:00Z" };
 const session = (token = "access-one") => ({ access_token: token, refresh_token: "refresh-one", token_type: "bearer", expires_in: 3600, user });
@@ -19,6 +19,19 @@ test("login keeps tokens out of storage and sends passwords without trimming", a
   globalThis.sessionStorage = globalThis.localStorage;
   try { await client.login(" user@example.test ", " password with spaces "); assert.deepEqual(changed, user); }
   finally { client.dispose(); }
+});
+
+test("desktop history uses the normalized login origin and only the access token", async () => {
+  const client = new AuthClient("https://api.example.test:8443/", () => {}, async () => json(session()));
+  try {
+    assert.throws(() => client.historyCredentials());
+    await client.login(user.email, "password");
+    assert.deepEqual(client.historyCredentials(), {
+      apiUrl: "https://api.example.test:8443", accessToken: "access-one", userId: user.id,
+    });
+    await client.logout();
+    assert.throws(() => client.historyCredentials());
+  } finally { client.dispose(); }
 });
 
 test("rejected or malformed logins never authenticate the UI", async () => {

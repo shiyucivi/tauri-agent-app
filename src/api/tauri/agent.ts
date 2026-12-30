@@ -44,14 +44,6 @@ type AgentEvent = AgentProgress | ({ runId: string } & (
   | { type: "runFailed"; error: keyof typeof errors }
 ));
 
-export function createSession(): Promise<string> {
-  return invoke<string>("session_create");
-}
-
-export function deleteSession(sessionId: string): Promise<boolean> {
-  return invoke<boolean>("session_delete", { sessionId });
-}
-
 /** Returns the final round's complete answer, or null when stopped. */
 export async function runAgent(
   model: string,

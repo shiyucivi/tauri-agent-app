@@ -1,5 +1,5 @@
 import { ref, shallowRef } from "vue";
-import { AuthClient, type AuthUser } from "../api/auth";
+import { AuthClient, type AuthUser } from "../api/http/auth";
 
 export const currentUser = shallowRef<AuthUser | null>(null);
 export const loginLoading = ref(false);

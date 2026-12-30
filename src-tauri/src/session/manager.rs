@@ -36,16 +36,34 @@ pub struct SessionTurn {
 impl SessionManager {
     pub fn create(&self, owner: &str) -> Uuid {
         let id = Uuid::new_v4();
-        self.sessions.lock().unwrap().insert(
+        self.restore(owner, id, Vec::new(), SummaryCache::default())
+            .expect("new session id");
+        id
+    }
+
+    pub(crate) fn restore(
+        &self,
+        owner: &str,
+        id: Uuid,
+        history: Vec<Exchange>,
+        summary: SummaryCache,
+    ) -> Result<(), SessionError> {
+        let mut sessions = self.sessions.lock().unwrap();
+        if let Some(existing) = sessions.get(&id) {
+            if existing.owner != owner || existing.history.try_lock().is_err() {
+                return Err(SessionError::Busy);
+            }
+        }
+        sessions.insert(
             id,
             Session {
-                summary: SummaryCache::default(),
+                summary,
                 owner: owner.to_owned(),
-                history: Arc::default(),
+                history: Arc::new(AsyncMutex::new(history)),
                 lifetime: CancellationToken::new(),
             },
         );
-        id
+        Ok(())
     }
 
     pub fn begin(&self, owner: &str, id: Uuid) -> Result<SessionTurn, SessionError> {

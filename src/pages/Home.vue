@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, reactive, ref, shallowRef } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from "vue";
+import { isTauri } from "@tauri-apps/api/core";
 import UAvatar from "@nuxt/ui/components/Avatar.vue";
 import UButton from "@nuxt/ui/components/Button.vue";
 import UChatPrompt from "@nuxt/ui/components/ChatPrompt.vue";
@@ -7,9 +8,12 @@ import UDropdownMenu from "@nuxt/ui/components/DropdownMenu.vue";
 import UIcon from "@nuxt/ui/components/Icon.vue";
 import USelect from "@nuxt/ui/components/Select.vue";
 import type { DropdownMenuItem } from "@nuxt/ui";
-import { createSession, deleteSession, runAgent, type AgentProgress, type RoundMetrics, type ToolArguments } from "../api/agent";
+import { runAgent, type AgentProgress, type RoundMetrics, type ToolArguments } from "../api/tauri/agent";
+import {
+  connectHistory, createSession, deleteSession, disconnectHistory, openSession, refreshHistory,
+} from "../api/tauri/history";
 import TokenSummary from "../components/TokenSummary.vue";
-import { currentUser, signOut } from "../state/auth";
+import { auth, currentUser, signOut } from "../state/auth";
 
 defineOptions({ name: "Home" });
 const user = currentUser.value!;
@@ -50,12 +54,13 @@ type Conversation = {
   streaming: boolean;
   stopping: boolean;
   deleting: boolean;
+  history: "unopened" | "loading" | "ready" | "failed";
 };
 let nextKey = 0;
 function newConversation(model: string): Conversation {
   return reactive<Conversation>({
     key: ++nextKey, title: "", messages: [], draft: "", model, error: "",
-    response: null, streaming: false, stopping: false, deleting: false,
+    response: null, streaming: false, stopping: false, deleting: false, history: "ready",
   });
 }
 const current = shallowRef(newConversation(models[0]!));
@@ -66,25 +71,102 @@ const confirmDelete = ref<number | null>(null);
 const messageList = ref<HTMLElement | null>(null);
 const messageInput = ref<{ textareaRef: HTMLTextAreaElement | null } | null>(null);
 const userMenuOpen = ref(false);
+const connectionId = crypto.randomUUID();
+const connecting = ref(false);
+const historyError = ref("");
+const blocked = computed(() => connecting.value || !!historyError.value || current.value.history !== "ready");
+let disposed = false;
+let connected = false;
+
+async function renewHistory() {
+  if (!connected || disposed || !currentUser.value) return;
+  try {
+    await refreshHistory(connectionId, auth.historyCredentials().accessToken);
+    historyError.value = "";
+  } catch {
+    historyError.value = "云端对话授权刷新失败，请重试。";
+  }
+}
+
+watch(currentUser, (updated) => {
+  if (updated?.id === user.id) void renewHistory();
+});
+
+async function loadHistory() {
+  if (!isTauri() || connecting.value) return;
+  connecting.value = true;
+  historyError.value = "";
+  try {
+    const credentials = auth.historyCredentials();
+    const list = await connectHistory(connectionId, credentials);
+    if (disposed) return;
+    connected = true;
+    if (currentUser.value && credentials.accessToken !== auth.historyCredentials().accessToken) void renewHistory();
+    const saved = list.map(({ id, title, model }) => {
+      const chat = newConversation(models.includes(model) ? model : models[0]!);
+      chat.sessionId = id;
+      chat.title = title;
+      chat.history = "unopened";
+      return chat;
+    });
+    conversations.value = [...conversations.value, ...saved];
+  } catch (error) {
+    historyError.value = typeof error === "string" ? error : "加载云端历史对话失败。";
+  } finally {
+    connecting.value = false;
+  }
+}
+
+onMounted(loadHistory);
 onBeforeUnmount(() => {
+  disposed = true;
   for (const chat of conversations.value) {
     chat.response?.abort();
     chat.response = null;
-    if (chat.sessionId) void deleteSession(chat.sessionId).catch(() => {});
   }
+  if (isTauri()) void disconnectHistory(connectionId).catch(() => {});
 });
 const userMenuItems: DropdownMenuItem[] = [
   { label: "退出登录", icon: "i-lucide-log-out", onSelect: () => { userMenuOpen.value = false; void signOut(); } },
 ];
 
-function selectConversation(chat: Conversation) {
+async function selectConversation(chat: Conversation) {
+  if (chat.deleting) return;
   confirmDelete.value = null;
   current.value = chat;
+  if (chat.history === "loading") return;
+  if (chat.sessionId && chat.history !== "ready") {
+    chat.history = "loading";
+    chat.error = "";
+    try {
+      const saved = await openSession(connectionId, chat.sessionId);
+      if (disposed) return;
+      const restored: Message[] = [];
+      for (const { user, assistant, events } of saved) {
+        const reply: Reply = { role: "assistant", rounds: [], waiting: false, cancelled: false };
+        try {
+          for (const event of events) updateReply(reply, event);
+        } catch {
+          reply.rounds = [];
+        }
+        if (!reply.rounds.length) reply.rounds.push({ number: 1, content: "", tools: [] });
+        reply.rounds[reply.rounds.length - 1]!.content = assistant;
+        reply.waiting = false;
+        restored.push({ role: "user", content: user }, reply);
+      }
+      chat.messages = restored;
+      chat.history = "ready";
+    } catch (error) {
+      chat.history = "failed";
+      chat.error = typeof error === "string" ? error : "读取对话失败，请重试。";
+    }
+  }
+  if (current.value !== chat) return;
   void scrollMessages().then(() => messageInput.value?.textareaRef?.focus());
 }
 
 function startConversation() {
-  const empty = conversations.value.find((chat) => !chat.messages.length && !chat.draft);
+  const empty = conversations.value.find((chat) => !chat.sessionId && !chat.messages.length && !chat.draft);
   if (empty) return selectConversation(empty);
   const chat = newConversation(current.value.model);
   conversations.value = [chat, ...conversations.value];
@@ -92,10 +174,10 @@ function startConversation() {
 }
 
 async function removeConversation(chat: Conversation) {
-  if (chat.response || chat.deleting) return;
+  if (chat.response || chat.deleting || chat.history === "loading") return;
   chat.deleting = true;
   try {
-    if (chat.sessionId) await deleteSession(chat.sessionId);
+    if (chat.sessionId && !await deleteSession(connectionId, chat.sessionId)) throw new Error();
     conversations.value = conversations.value.filter((item) => item !== chat);
     if (current.value === chat) {
       const next = conversations.value[0];
@@ -168,7 +250,7 @@ function updateReply(reply: Reply, event: AgentProgress) {
 async function sendMessage() {
   const chat = current.value;
   const text = chat.draft.trim();
-  if (!text || chat.response || chat.deleting || !currentUser.value) return;
+  if (!text || chat.response || chat.deleting || blocked.value || !currentUser.value) return;
   const response = new AbortController();
   chat.response = response;
   chat.error = "";
@@ -183,11 +265,8 @@ async function sendMessage() {
 
   try {
     if (!chat.sessionId) {
-      const id = await createSession();
-      if (chat.response !== response) {
-        await deleteSession(id);
-        return;
-      }
+      const id = await createSession(connectionId);
+      if (chat.response !== response) return;
       chat.sessionId = id;
     }
     const answer = await runAgent(
@@ -256,6 +335,11 @@ async function scrollMessages() {
         </UButton>
         <section class="flex min-h-0 flex-1 flex-col" aria-labelledby="history-title">
           <h2 id="history-title" class="mb-2 px-2 text-xs font-medium text-muted">历史对话</h2>
+          <p v-if="connecting" role="status" class="px-2 text-xs text-muted">正在加载…</p>
+          <div v-if="historyError" class="px-2 text-xs text-error">
+            <p role="alert">{{ historyError }}</p>
+            <UButton size="xs" variant="ghost" @click="connected ? renewHistory() : loadHistory()">重试</UButton>
+          </div>
           <ul class="min-h-0 space-y-1 overflow-y-auto pb-3">
             <li v-for="chat in conversations" :key="chat.key" class="rounded-lg"
               :class="current === chat ? 'bg-elevated' : 'hover:bg-muted'">
@@ -266,7 +350,7 @@ async function scrollMessages() {
                   <UIcon v-if="chat.response" name="i-lucide-loader-circle" class="size-3.5 shrink-0 text-primary motion-safe:animate-spin" aria-hidden="true" />
                   <span class="truncate">{{ chat.title || "新对话" }}</span>
                 </button>
-                <UButton v-if="!chat.response && confirmDelete !== chat.key" icon="i-lucide-trash-2"
+                <UButton v-if="!chat.response && chat.history !== 'loading' && confirmDelete !== chat.key" icon="i-lucide-trash-2"
                   :aria-label="'删除对话 ' + (chat.title || '新对话')" color="neutral" variant="ghost" size="xs"
                   class="me-1 shrink-0 text-muted hover:text-error" @click="confirmDelete = chat.key" />
               </div>
@@ -310,6 +394,8 @@ async function scrollMessages() {
           role="log"
           aria-label="对话消息"
         >
+          <p v-if="current.history === 'loading'" role="status" class="text-sm text-muted">正在读取对话…</p>
+          <UButton v-if="current.history === 'failed'" class="self-start" variant="soft" @click="selectConversation(current)">重新读取</UButton>
           <article
             v-for="(message, index) in messages"
             :key="index"
@@ -388,7 +474,7 @@ async function scrollMessages() {
               :icon="isSending ? 'i-lucide-square' : 'i-lucide-arrow-up'"
               class="shrink-0"
               :loading="current.stopping"
-              :disabled="current.stopping || current.deleting || (!isSending && !current.draft.trim())"
+              :disabled="current.stopping || current.deleting || (!isSending && (blocked || !current.draft.trim()))"
               @click="stopResponse"
             >
               {{ current.stopping ? "正在停止…" : isSending ? "停止" : "发送" }}

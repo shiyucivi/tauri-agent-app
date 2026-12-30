@@ -76,6 +76,8 @@ async function mockTauriResponses(page: Page) {
     const callbacks = new Map<number, (value: unknown) => void>();
     const pending = new Map<number, () => void>();
     const sessions = new Set<string>();
+    const saved = new Map<string, { title: string; model: string; exchanges: unknown[] }>();
+    Object.defineProperty(window, "isTauri", { value: true });
     let nextSession = 0;
     let sequence = 0;
     const scope = window as unknown as { __TAURI_INTERNALS__: unknown; responseInvocations: unknown[] };
@@ -87,7 +89,22 @@ async function mockTauriResponses(page: Page) {
         return id;
       },
       unregisterCallback(id: number) { callbacks.delete(id); },
-      async invoke(command: string, args: { sessionId: string; model: string; message: string; onEvent: { id: number }; channelId: number }) {
+      async invoke(command: string, args: { apiUrl: string; accessToken: string; userId: string; sessionId: string; model: string; message: string; onEvent: { id: number }; channelId: number }) {
+        if (command === "session_connect") {
+          if (!args.apiUrl || new URL(args.apiUrl).origin !== args.apiUrl) throw new Error("Invalid server origin");
+          if (args.accessToken !== "browser-access-token" || args.userId !== "browser-test-user") throw new Error("Invalid login");
+          return Array.from(saved, ([id, { title, model }]) => ({ id, title, model }));
+        }
+        if (command === "session_disconnect") {
+          sessions.clear();
+          return;
+        }
+        if (command === "session_open") {
+          const chat = saved.get(args.sessionId);
+          if (!chat) throw new Error("Deleted session");
+          sessions.add(args.sessionId);
+          return chat.exchanges;
+        }
         if (command === "session_create") {
           const id = "session-" + ++nextSession;
           sessions.add(id);
@@ -95,7 +112,8 @@ async function mockTauriResponses(page: Page) {
         }
         if (command === "session_delete") {
           scope.responseInvocations.push({ command, sessionId: args.sessionId });
-          return sessions.delete(args.sessionId);
+          const removed = saved.delete(args.sessionId);
+          return sessions.delete(args.sessionId) || removed;
         }
         if (command === "agent_cancel") {
           const cancel = pending.get(args.channelId);
@@ -111,8 +129,17 @@ async function mockTauriResponses(page: Page) {
         });
         const callback = callbacks.get(args.onEvent.id)!;
         let index = 0;
-        const emit = (type: string, fields = {}) =>
-          callback({ index: index++, message: { type, runId: String(args.onEvent.id), ...fields } });
+        const events: unknown[] = [];
+        const emit = (type: string, fields = {}) => {
+          const message = { type, runId: String(args.onEvent.id), ...fields };
+          if (type === "runCompleted") {
+            const chat = saved.get(args.sessionId) ?? { title: args.message, model: args.model, exchanges: [] };
+            chat.model = args.model;
+            chat.exchanges.push({ user: args.message, assistant: args.message === "计算" ? "结果是 6" : "模拟回复", events });
+            saved.set(args.sessionId, chat);
+          } else events.push(message);
+          callback({ index: index++, message });
+        };
         const waitForStop = () => new Promise<null>((resolve) => {
           pending.set(args.onEvent.id, () => {
             emit("textDelta", { round: 1, content: "迟到的分片" });
@@ -227,7 +254,7 @@ test("chat sends the selected model to Tauri and preserves partial replies", asy
   expect(requests).toEqual(["/api/auth/login"]);
 });
 
-test("sessions keep their history, drafts and model when switching, then release on deletion and logout", async ({ page }) => {
+test("logout preserves committed history, reopening restores tools and model, explicit deletion persists", async ({ page }) => {
   await mockServer(page);
   await mockTauriResponses(page);
   await page.goto("/");
@@ -273,10 +300,26 @@ test("sessions keep their history, drafts and model when switching, then release
   await expect(page.getByRole("heading", { name: "欢迎回来" })).toBeVisible();
   expect(await calls()).toEqual([
     ["agent_run", "session-1"], ["agent_run", "session-2"], ["agent_run", "session-1"],
-    ["session_delete", "session-2"], ["session_delete", "session-1"],
+    ["session_delete", "session-2"],
   ]);
   await signIn(page);
   await expect(log).toBeEmpty();
+  await sidebar.getByRole("button", { name: "计算", exact: true }).click();
+  await expect(log).toContainText("再加 4");
+  await expect(log).toContainText("结果是 6");
+  await expect(log).toContainText("15 Token");
+  await expect(log.locator("[data-tool]")).toHaveCount(2);
+  await expect(input).toHaveValue("");
+  await expect(selector).toHaveText("qwen3.8-flash");
+  await input.fill("继续");
+  await button.click();
+  await expect(log.locator('[data-role="assistant"]')).toHaveCount(3);
+  await sidebar.getByRole("button", { name: "删除对话 计算" }).click();
+  await sidebar.getByRole("button", { name: "确认删除" }).click();
+  await expect(sidebar).not.toContainText("计算");
+  await sidebar.getByRole("button", { name: "用户菜单" }).click();
+  await page.getByRole("menuitem", { name: "退出登录" }).click();
+  await signIn(page);
   await expect(sidebar).not.toContainText("计算");
 });
 

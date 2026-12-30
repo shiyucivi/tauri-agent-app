@@ -6,7 +6,7 @@
 
 试试输入“请使用计算器，先计算 123 × 456，再把结果除以 12”。模型可以自行决定是否调用工具。桌面端目前只注册计算器，文件读写需在 Rust 中预先授权，可使用下方的翻译示例体验。
 
-Hash 路由使用 `/#/login` 和 `/#/`。旧的 `/#/settings` 链接会回到聊天页，未登录时先进入登录页。对话历史只保存在内存中。退出登录、刷新页面或重启应用会清除对话和草稿。
+Hash 路由使用 `/#/login` 和 `/#/`。旧的 `/#/settings` 链接会回到聊天页，未登录时先进入登录页。桌面端将成功问答保存到 Supabase PostgreSQL。换设备或重启后，登录同一账号即可从侧边栏打开云端历史。未发送的草稿和未完成的回复只保留在本次登录期间。
 
 ## 桌面模型配置
 
@@ -24,7 +24,7 @@ Hash 路由使用 `/#/login` 和 `/#/`。旧的 `/#/settings` 链接会回到聊
 
 `../tauri-agent-server/` 是独立 Git 仓库中的 Axum 服务。密码由 Supabase Auth 存储和验证，`public.users` 仅保存与 `auth.users.id` 关联的用户资料。后端使用 Publishable key 调用 Supabase Auth，并通过 `/auth/v1/user` 验证受保护请求中的 Bearer JWT；用户资料查询也携带该用户的令牌，由 RLS 限制为自己的资料。客户端不能创建资料、读取他人资料或修改邮箱、用户 ID。
 
-先将 `supabase/migrations/20261129055010_create_users.sql` 应用到对应 Supabase 项目（通过 MCP、Supabase CLI 或 SQL Editor）。迁移会创建用户表、RLS 策略和 Auth 用户同步触发器，并补齐已有 Auth 用户的资料。迁移只需执行一次。
+服务端管理数据库配置和迁移。已有项目无需重跑迁移。新环境的用户资料、会话表和 RPC 前置条件见 [Server 开发说明](../tauri-agent-server/README.md)。
 
 在 Supabase Dashboard 的 Authentication → Users → Add user → Create new user 创建邮箱密码用户，并为管理员创建的测试账号开启确认状态。不要把密码插入 `public.users`。也可以在 `../tauri-agent-server/.env` 单独设置服务端 `SUPABASE_SECRET_KEY`，再使用管理员脚本生成随机密码并创建一个已确认用户：
 
@@ -41,7 +41,7 @@ npm run dev:server
 npm run tauri dev
 ```
 
-仅在浏览器检查登录页时，可以用 `npm run dev` 代替第二条命令。后端默认监听 `127.0.0.1:3000`，自动读取现有 `src-tauri/.env` 中的 `SUPABASE_URL` 和 `SUPABASE_PUBLISHABLE_KEY`，`../tauri-agent-server/.env` 可覆盖文件配置，同名进程环境变量优先。可参考 `../tauri-agent-server/.env.example` 设置 `SERVER_BIND`、`ALLOWED_ORIGINS`。如需代理，可在启动服务的进程中配置 `HTTPS_PROXY`，并将本地地址加入 `NO_PROXY`。
+仅在浏览器检查登录页时，可以用 `npm run dev` 代替第二条命令。后端默认监听 `127.0.0.1:3000`。按 `../tauri-agent-server/.env.example` 配置服务端的 `.env`，同名进程环境变量优先。后端不再读取桌面项目的 `src-tauri/.env`。如需代理，可在启动服务的进程中配置 `HTTPS_PROXY`，并将本地地址加入 `NO_PROXY`。
 
 前端默认连接 `http://127.0.0.1:3000`，可通过项目根目录 `.env` 的 `VITE_API_URL` 指向部署后的服务。远端服务地址必须使用 HTTPS，生产服务应由 HTTPS 反向代理提供 TLS，并把前端实际来源加入后端跨域白名单。当前限流按直连服务器的 socket IP 计数，不信任客户端的转发头；多实例部署需在网关配置共享限流。
 
@@ -53,9 +53,13 @@ npm run tauri dev
 | POST | `/api/auth/refresh` | JSON `{ "refresh_token": "..." }`，轮换会话令牌 |
 | GET | `/api/auth/me` | Bearer JWT，返回当前用户资料 |
 | POST | `/api/auth/logout` | Bearer JWT，撤销当前会话的刷新令牌 |
+| GET | `/api/sessions` | 获取当前用户的对话列表 |
+| GET | `/api/sessions/{id}` | 读取完整问答、摘要和展示记录 |
+| POST | `/api/sessions/{id}/exchanges` | 按预期位置追加成功问答 |
+| DELETE | `/api/sessions/{id}` | 删除对话和所属问答 |
 | GET | `/health` | 本地服务存活状态 |
 
-Access token 和 refresh token 只保留在前端内存，不写入 localStorage、sessionStorage 或日志。登录页提交后清空密码框；自动刷新采用单一并发请求，防止重复使用轮换令牌。退出后先清除本地状态，再请求远端撤销会话。Supabase 已签发的 JWT 在到期前可能仍然有效，不应把前端登录页作为后端鉴权的替代；新增受保护服务接口时同样需要服务器验证。登录和刷新接口每个来源 IP 每分钟最多 10 次请求，错误密码返回通用信息，认证响应设置 `Cache-Control: no-store`。
+打开聊天页时，`session_connect` 将登录服务地址、用户 ID 和 access token 绑定到当前窗口。Rust 在内存中保留 access token，随历史请求发送给 Axum。前端刷新后通过 `session_refresh` 同步新令牌，Rust 通过 `/api/auth/me` 核对账号后才替换。refresh token 只保留在前端内存。应用不将令牌写入聊天表、localStorage、sessionStorage 或日志。登录页提交后清空密码框，自动刷新采用单一并发请求，防止重复使用轮换令牌。退出后先清除本地状态，再请求远端撤销会话。Supabase 已签发的 JWT 在到期前可能仍然有效。登录和刷新接口每个来源 IP 每分钟最多 10 次请求，错误密码返回通用信息，认证响应设置 `Cache-Control: no-store`。
 
 运行鉴权测试：`cargo test --manifest-path ../tauri-agent-server/Cargo.toml` 和 `npm test`。后端测试使用本地模拟 Supabase，不会创建云端用户。`npm run test:e2e` 使用本机 Edge 验证桌面和窄屏的登录、聊天、退出以及旧链接跳转；接口和 Tauri IPC 使用测试替身，不消耗模型额度。其他系统可在 `playwright.config.ts` 中更改浏览器 channel。
 
@@ -111,9 +115,26 @@ cargo run --manifest-path src-tauri/Cargo.toml --example agent_translate
 
 - `session_id` 标识一段对话。`run_id` 标识一次发送，`round` 是这次发送内部第几次请求模型。每次发送重新计算轮次和工具调用次数。
 - Vue 在首次发送时调用 `session_create`，后续只传 `sessionId`、当前消息、所选模型和事件通道。侧边栏使用首条消息作为标题，按最近发送顺序排列。确认删除后调用 `session_delete`。
-- `src-tauri/src/session/manager.rs` 按窗口隔离会话。`SessionManager::begin` 独占当前会话，同一会话同时只能运行一个任务。取消只影响当前任务，删除或刷新时会中止相应会话的运行。
-- 成功后 `SessionTurn::commit` 追加一对 `Exchange`，包含用户原文和最终回答。失败、取消或事件通道断开时不提交。页面保留已显示的片段，模型只收到已提交的问答。切换模型仍保留当前会话上下文。
+- `src-tauri/src/session/manager.rs` 按窗口隔离会话。`SessionManager::begin` 独占当前会话，同一会话同时只能运行一个任务。取消只影响当前任务，删除前须先停止生成。退出或刷新时中止该窗口的会话任务。
+- 模型成功且云端确认保存后，`SessionTurn::commit` 追加一对 `Exchange`，包含用户原文和最终回答。失败、取消或事件通道断开时不提交。页面保留已显示的片段，模型只收到已提交的问答。切换模型仍保留当前会话上下文。
 - `ResponsesAdapter` 按时间顺序发送预算内的历史问答，再追加当前问题。工具调用、工具返回值和加密推理项只在同一次运行中回放。
+
+### Supabase PostgreSQL 会话持久化
+
+登录、刷新和退出由 Vue 的 `api/http/auth.ts` 直接请求 Server。会话操作由 Vue 的 `api/tauri/history.ts` 调用本机 Rust 命令，Rust 通过 `DatabaseClient` 访问 Server，再由 Server 调用 Supabase。创建会话只分配本地 ID。生成结束后，Rust 在同一把会话锁内完成云端追加和内存提交，页面无需再次上传回答。
+
+先启动支持会话接口的 Server，再更新桌面端。登录和历史请求共用 `VITE_API_URL`。桌面应用不再读取或编译 Supabase 配置。原有迁移文件现由 [Server 维护](../tauri-agent-server/supabase/migrations/20261227130654_create_agent_history.sql)，本次切换沿用已部署的表、权限和 RPC。旧版本本地数据库不会被读取、删除或自动上传。
+
+| 表 | 内容 |
+|---|---|
+| `public.agent_sessions` | 每个会话一行，记录 UUID、所属用户、首个成功问题生成的标题、最近使用的模型、问答数量、滚动摘要 JSON（模型、覆盖组数和正文）、创建与更新时间 |
+| `public.agent_exchanges` | 每组成功问答一行，以会话 UUID 和从 0 开始的顺序号为主键，记录问题、最终回答、本次模型、展示事件 JSON 及创建时间 |
+
+1. Rust 的 [会话模块](src-tauri/src/database/history.rs) 通过 [DatabaseClient](src-tauri/src/database/client.rs) 调用 Server。Server 核验用户并转发用户 JWT，四个 RPC 均以调用者身份执行，两张表都启用 RLS。用户身份来自 `auth.uid()`，客户端用户 ID 只用于核对当前账号。匿名角色没有访问权限。
+2. `agent_list_sessions` 按最近成功提交时间加载标题。点击旧对话时，`agent_load_session` 按顺序读取问答并恢复摘要、最后使用的模型和展示记录。重放不会执行工具或发起模型请求。
+3. 空会话首次成功时才入库。`agent_append_exchange` 在一个事务中更新会话并追加问答，以问答数量检测并发修改。其他设备已更新或删除会话时，当前写入会被拒绝。网络中断时提交结果可能未知，请重新登录查看云端记录。当前版本没有实时同步或离线写入队列。
+4. 展示记录包含各轮可见文字、Token 统计、工具名称、允许展示的参数及执行状态。原始参数分片、预览、工具结果和内部推理协议项不写入展示记录。用户消息和模型回答本身可能包含敏感信息。
+5. `session_disconnect` 释放当前窗口的内存状态。`agent_delete_session` 删除所选会话及其摘要，并通过外键级联删除问答。独立 Rust 示例和省略 `sessionId` 的任务不写入云端历史。
 
 ### Context 上下文和 Token 用量
 
@@ -131,13 +152,13 @@ Session 保存完整的成功问答。每次发送时，`context/builder.rs` 从
 
 摘要最多占输入预算的八分之一且不超过 1,024 个预估 Token（含提示和消息开销）。余量不足时可以把窗口内较早的问答纳入摘要，保留最近一组能放下的完整问答。长历史优先按问答边界分批，单组过长时按 UTF-8 字符边界拆分。每次发送最多额外请求 4 次摘要，不占用主对话轮次。预算不足、请求失败、拒答、未完成、返回工具调用、空文本或摘要过长时，保留原滑动窗口能容纳的完整问答。手动停止会中止整个任务。
 
-每个桌面会话在内存里缓存最近一次完整摘要及其覆盖的前缀长度。同模型且覆盖范围不变时，能放下的摘要直接复用。覆盖范围扩大时只合并原摘要和新增旧问答。切换模型或覆盖范围缩小时重新从原文生成。工具返回后会重新检查预算。缓存不作为问答写入历史，删除会话时一同释放。独立的 `run_with_history` 调用之间不共享缓存。
+每个桌面会话缓存最近一次完整摘要、模型和覆盖的前缀长度，随成功问答一起保存到 Supabase。同模型且覆盖范围不变时，能放下的摘要直接复用。覆盖范围扩大时只合并原摘要和新增旧问答。切换模型或覆盖范围缩小时重新从原文生成。工具返回后会重新检查预算。摘要与问答分开保存，删除会话时一同清除。独立的 `run_with_history` 调用之间不共享缓存。
 
 回复下方的合计包含已完成主轮次和对应辅助请求已上报的用量。展开可看生成摘要的请求次数和实际输入输出。Rust 的 `AgentResult.summary_usage` 单独累计辅助请求，`AgentResult.usage` 保留主轮次用量。`context.summaryTokens` 是摘要放进主请求占用的预估空间，已包含在 `estimatedInputTokens` 内，不再次累加。主轮次中断或失败时没有 `RoundCompleted`，该轮已产生的摘要费用可能未显示。
 
 ### 桌面端调用
 
-1. `Home.vue` 调用 `src/api/agent.ts` 的 `runAgent(model, message, onProgress, signal, sessionId)`。每次发送创建独立的 Tauri Channel，调用 `agent_run`。Rust 复用桌面客户端，每次按当前会话组装 `AgentRuntime`。省略 `sessionId` 可运行独立任务。
+1. `Home.vue` 调用 `src/api/tauri/agent.ts` 的 `runAgent(model, message, onProgress, signal, sessionId)`。每次发送创建独立的 Tauri Channel，调用 `agent_run`。Rust 复用桌面客户端，每次按当前会话组装 `AgentRuntime`。省略 `sessionId` 可运行独立任务。
 2. `TauriEventSink` 实现 `AgentEventSink`，把事件按 camelCase 发送给当前窗口。聊天页按 `round` 组织内容，按 `callId` 更新工具状态和参数。工具通过 `Tool::display_arguments` 指定可展示的字段，默认不公开。计算器展示 `operator`、`arg1` 和 `arg2`，文件工具只公开授权的逻辑文件名。原始参数分片、文件正文和工具返回值不会通过工具事件发送，默认日志不记录参数。
 3. `runStarted` 表示任务已登记。点击停止或离开页面时，前端通过 `agent_cancel` 传入 `channelId`，Rust 按窗口和通道查找取消令牌。若提前点击停止，前端会在收到登记事件后立即发出取消请求。
 4. 成功时前端等待 `runCompleted` 和命令返回的最终答案，用答案校正最后一轮。取消和运行错误分别通过 `runCancelled` 和 `runFailed` 通知，命令返回 `null`。配置、模型选择或 IPC 错误由命令直接报告。
@@ -247,15 +268,22 @@ npm run tauri build
 - `src/App.vue`：应用外壳和顶层 RouterView，登录状态变化时触发路由跳转。
 - `src/router.ts`：Hash 路由、登录守卫和登录后的目标页面。
 - `src/state/auth.ts`：共享的内存鉴权状态和登录、退出操作。
-- `src/api/` 中的 `auth.ts` 封装登录服务请求，`agent.ts` 封装桌面聊天的 Agent 调用，`response-stream.ts` 保留原有的纯文本流接口。
+- [src/api/http/auth.ts](src/api/http/auth.ts) 负责登录、刷新令牌和携带凭证的 HTTP 请求。
+- [src/api/tauri/agent.ts](src/api/tauri/agent.ts) 封装 Agent 运行、取消和 Channel 流式事件。
+- [src/api/tauri/history.ts](src/api/tauri/history.ts) 封装历史连接、令牌同步和会话操作。历史读写通过 Tauri 命令交给 Rust，便于与内存会话保持一致。
 - `src/pages/`：路由页面。`Home.vue` 为聊天页，`Login.vue` 为登录页。
 - `src/main.ts`：Vue 应用入口；全局样式为 `src/styles.css`。
 - `src-tauri/src/`：Rust 入口。
-- `src-tauri/src/api_config.rs`：API 配置结构体和配置校验。
+- `src-tauri/src/api_config.rs` 负责模型 API 配置和校验。
+- [src-tauri/src/database.rs](src-tauri/src/database.rs) 是服务端数据接口的模块入口。`database/client.rs` 管理 HTTP 客户端、账号核对和令牌，`database/models.rs` 定义请求与响应类型，`database/history.rs` 实现会话读写。新增业务接口时，可在同目录添加模块并为 `DatabaseClient` 实现对应方法，复用带鉴权的 `get` 和 `request`。
 - `src-tauri/src/llm.rs`：LLM 模块入口。
 - `src-tauri/src/llm/responses.rs`：Responses 文本、多轮历史和工具调用。
 - `src-tauri/src/llm/responses_structured.rs`：结构化输出调用和行动计划解析。
-- `src-tauri/src/commands.rs`：前端调用的 Tauri 命令、返回值适配及 Channel 消息。
+- [commands.rs](src-tauri/src/commands.rs) 声明命令模块。[lib.rs](src-tauri/src/lib.rs) 注册对外的 IPC 命令。
+- [commands/agent.rs](src-tauri/src/commands/agent.rs) 执行和取消 Agent 任务，协调成功问答的保存。[agent/events.rs](src-tauri/src/commands/agent/events.rs) 发送实时事件、合并文本并筛选历史展示记录。
+- [commands/history.rs](src-tauri/src/commands/history.rs) 处理历史连接、令牌同步和会话的创建、恢复、删除。
+- [commands/response.rs](src-tauri/src/commands/response.rs) 提供独立的纯文本请求、流式响应和取消命令。
+- [commands/state.rs](src-tauri/src/commands/state.rs) 管理模型配置、窗口登录绑定与会话状态。[commands/streams.rs](src-tauri/src/commands/streams.rs) 按窗口和通道编号登记取消令牌，任务结束或被丢弃时释放登记。
 - `src-tauri/tauri.conf.json`：窗口、应用标识和打包配置。
 
 Windows 开发推荐 Node.js 22.19+（满足 UI 框架间接依赖的版本要求），并需要 Rust MSVC 工具链、Visual Studio C++ 构建工具和 WebView2，详见 [Tauri 环境要求](https://v2.tauri.app/start/prerequisites/)。

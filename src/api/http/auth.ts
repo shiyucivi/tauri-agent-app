@@ -163,6 +163,12 @@ export class AuthClient {
     return await this.authenticatedRequest("/api/auth/me") as AuthUser;
   }
 
+  /** Expose only the server origin, account ID and access token to desktop history. */
+  historyCredentials() {
+    if (!this.session) throw new AuthError("请先登录。", 401);
+    return { apiUrl: this.baseUrl, accessToken: this.session.access_token, userId: this.session.user.id };
+  }
+
   async logout(): Promise<void> {
     const token = this.session?.access_token;
     ++this.generation;

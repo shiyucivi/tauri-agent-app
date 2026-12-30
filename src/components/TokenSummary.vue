@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import type { RoundMetrics } from "../api/agent";
+import type { RoundMetrics } from "../api/tauri/agent";
 
 const props = defineProps<{ rounds: { number: number; metrics?: RoundMetrics }[] }>();
 const completed = computed(() => props.rounds.filter((round) => round.metrics));

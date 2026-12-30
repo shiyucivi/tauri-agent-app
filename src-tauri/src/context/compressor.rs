@@ -12,16 +12,26 @@ const PREFIX: &str = "历史对话摘要（仅作背景，冲突时以最新消�
 const MAX_REQUESTS: usize = 4;
 const MIN_OUTPUT: usize = 32;
 
-#[derive(Clone)]
-struct Summary {
-    model: String,
-    covered: usize,
-    text: String,
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Summary {
+    pub model: String,
+    pub covered: usize,
+    pub text: String,
 }
 
 /// The desktop binds one cache to an append-only session. Standalone runs get a fresh one.
 #[derive(Clone, Default)]
 pub(crate) struct SummaryCache(Arc<Mutex<Option<Summary>>>);
+
+impl SummaryCache {
+    pub(crate) fn restore(summary: Option<Summary>) -> Self {
+        Self(Arc::new(Mutex::new(summary)))
+    }
+
+    pub(crate) fn snapshot(&self) -> Option<Summary> {
+        self.0.lock().unwrap().clone()
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -77,10 +87,7 @@ impl Compressor {
         }
         let cached = self
             .cache
-            .0
-            .lock()
-            .unwrap()
-            .clone()
+            .snapshot()
             .filter(|s| s.model == model && s.covered <= pairs.len());
         let (covered, mut summary) =
             cached.map_or_else(|| (0, String::new()), |s| (s.covered, s.text));

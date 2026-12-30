@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { webcrypto } from "node:crypto";
 import { afterEach, beforeEach, test } from "node:test";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
-import { runAgent } from "../src/api/agent.ts";
+import { runAgent } from "../src/api/tauri/agent.ts";
 
 beforeEach(() => { globalThis.window = { crypto: webcrypto }; });
 afterEach(() => { clearMocks(); delete globalThis.window; });

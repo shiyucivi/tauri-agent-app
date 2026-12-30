@@ -6,5 +6,5 @@ mod token_counter;
 pub(crate) use builder::ContextWindow;
 pub use builder::{ContextConfig, ContextStats};
 pub use compressor::SummaryUsage;
-pub(crate) use compressor::{Compressor, SummaryCache, usage};
+pub(crate) use compressor::{Compressor, Summary, SummaryCache, usage};
 pub use token_counter::{TokenUsage, estimate_tokens};

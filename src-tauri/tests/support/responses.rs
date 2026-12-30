@@ -51,13 +51,15 @@ pub(super) async fn mock_responses(
                 .lines()
                 .filter_map(|line| line.split_once(':'))
                 .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
-                .unwrap().1.trim().parse().unwrap();
+                .map_or(0, |(_, value)| value.trim().parse().unwrap());
             while bytes.len() < header_end + length {
                 let count = stream.read(&mut buffer).await.unwrap();
                 assert!(count > 0, "request ended before body");
                 bytes.extend_from_slice(&buffer[..count]);
             }
-            let request = serde_json::from_slice(&bytes[header_end..header_end + length]).unwrap();
+            let request = if length == 0 { Value::Null } else {
+                serde_json::from_slice(&bytes[header_end..header_end + length]).unwrap()
+            };
             let response = format!(
                 "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
