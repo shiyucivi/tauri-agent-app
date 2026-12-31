@@ -76,17 +76,12 @@ async function mockTauriResponses(page: Page) {
     const callbacks = new Map<number, (value: unknown) => void>();
     const pending = new Map<number, () => void>();
     const sessions = new Set<string>();
-    type Version = { model: string; runId: string };
-    type Saved = Version & { exchangeId: string; attempt: number; metrics: unknown; user: string; assistant: string | null; events: unknown[]; versions: Version[];
+    type Saved = { model: string; runId: string; exchangeId: string; attempt: number; metrics: unknown; user: string; assistant: string | null; events: unknown[];
       status: string; errorCode: unknown };
     const saved = new Map<string, { title: string; model: string; exchanges: Saved[] }>();
     const answers = new Map<string, Saved>();
     const snapshot = ({ events, ...item }: Saved) => item;
-    const info = (item: Saved) => {
-      const { user, assistant, versions, ...run } = snapshot(item);
-      const selected = !!assistant && Array.from(saved.values()).some(c => c.exchanges.some(e => e.runId === item.runId));
-      return { ...run, selected };
-    };
+    const info = ({ user, assistant, events, ...run }: Saved) => run;
     Object.defineProperty(window, "isTauri", { value: true });
     let nextSession = 0;
     let sequence = 0;
@@ -99,7 +94,7 @@ async function mockTauriResponses(page: Page) {
         return id;
       },
       unregisterCallback(id: number) { callbacks.delete(id); },
-      async invoke(command: string, args: { apiUrl: string; accessToken: string; userId: string; sessionId: string; model: string; message: string; onEvent: { id: number }; channelId: number; retryRunId?: string; runId: string; displayedRunId: string; exchangeId: string; cursor: number }) {
+      async invoke(command: string, args: { apiUrl: string; accessToken: string; userId: string; sessionId: string; model: string; message: string; onEvent: { id: number }; channelId: number; retryRunId?: string; runId: string; exchangeId: string; cursor: number }) {
         if (command === "session_connect") {
           if (!args.apiUrl || new URL(args.apiUrl).origin !== args.apiUrl) throw new Error("Invalid server origin");
           if (args.accessToken !== "browser-access-token" || args.userId !== "browser-test-user") throw new Error("Invalid login");
@@ -131,15 +126,6 @@ async function mockTauriResponses(page: Page) {
             return { runId: args.runId, events: run.events.slice(args.cursor, end), nextCursor: run.events.length > end ? end : null };
           }
           throw new Error("Unrecognized history request");
-        }
-        if (command === "session_select_run") {
-          const chat = saved.get(args.sessionId)!;
-          const last = chat.exchanges.at(-1)!;
-          if (last.runId !== args.displayedRunId || !last.versions.some(v => v.runId === args.runId)) throw new Error("Invalid version");
-          const chosen = { ...answers.get(args.runId)!, versions: last.versions };
-          chat.exchanges[chat.exchanges.length - 1] = chosen;
-          chat.model = chosen.model;
-          return snapshot(chosen);
         }
         if (command === "session_create") {
           const id = "session-" + ++nextSession;
@@ -179,14 +165,11 @@ async function mockTauriResponses(page: Page) {
             chat.model = args.model;
             const status = type === "runCompleted" ? "succeeded" : type === "runFailed" ? "failed" : "cancelled";
             const assistant = args.message === "计算" ? "结果是 6" : finalText;
-            const version = { runId: message.runId, model: args.model };
-            const versions = [...(previous?.versions ?? [])];
-            if (status === "succeeded") versions.push(version);
             const metrics = { durationMs, startedAt: null, finishedAt: null, rounds: args.message === "计算" ? 2 : 1,
               toolCalls: args.message === "计算" ? 2 : 0,
               usage: args.message === "计算" ? { inputTokens: 10, outputTokens: 5, totalTokens: 15, reportedRounds: 1 } : null };
             const attempt = 1 + Array.from(answers.values()).filter(a => a.exchangeId === exchangeId).length;
-            const run = { ...version, versions, exchangeId, attempt, metrics, user: args.message, assistant: status === "succeeded" ? assistant : null,
+            const run = { runId: message.runId, model: args.model, exchangeId, attempt, metrics, user: args.message, assistant: status === "succeeded" ? assistant : null,
               status, errorCode: "error" in fields ? fields.error : null, events };
             answers.set(run.runId,run);
             if (!previous) chat.exchanges.push(run);
@@ -265,7 +248,7 @@ async function mockTauriResponses(page: Page) {
         }
         emit("textDelta", { round: 1, content: finalText });
         if (args.message === "已收到分片") return waitForStop();
-        if (args.message === "会失败" && (!previous || previous.versions.length > 1)) {
+        if (args.message === "会失败" && (!previous || previous.attempt >= 3)) {
           emit("runFailed", { error: "streamInterrupted" });
           callback({ index, end: true });
           return outcome(null);
@@ -309,7 +292,7 @@ test("chat sends the selected model to Tauri and preserves partial replies", asy
   expect(requests).toEqual(["/api/auth/login"]);
 });
 
-test("retry, regenerate with another model and persist the selected answer", async ({ page }) => {
+test("retry, regenerate with another model and keep the latest success after failure and reopening", async ({ page }) => {
   await mockServer(page);
   await mockTauriResponses(page);
   await page.goto("/");
@@ -328,7 +311,8 @@ test("retry, regenerate with another model and persist the selected answer", asy
   await action("选择模型并重新生成").click();
   await page.getByRole("menuitem", { name: "qwen3.8-max" }).click();
   await expect(log).toContainText("新版回复");
-  await expect(log).toContainText("2 / 2");
+  await expect(action("上一个版本")).toHaveCount(0);
+  await expect(action("下一个版本")).toHaveCount(0);
   await expect(log.locator('[data-role="user"]')).toHaveCount(1);
   await expect(input).toHaveValue("保留草稿");
   await action("重新生成").click();
@@ -338,27 +322,22 @@ test("retry, regenerate with another model and persist the selected answer", asy
   const attempts = log.locator("[data-attempt]");
   await expect(attempts).toHaveCount(4);
   await expect(attempts.first()).toContainText("失败");
-  await expect(attempts.nth(1)).toContainText("已选用");
+  await expect(attempts.nth(1)).toContainText("成功");
   await log.getByRole("button", { name: /第 2 次执行/ }).click();
   await expect(attempts.nth(2)).toContainText("模拟回复");
-  await expect(log).toContainText("2 / 2");
   await expect(input).toHaveValue("保留草稿");
-  await expect(attempts.nth(1)).toContainText("已选用");
-  await action("上一个版本").click();
-  await expect(log).toContainText("1 / 2");
-  await expect(log).toContainText("模拟回复");
-  await expect(log).not.toContainText("新版回复");
+  await expect(log).toContainText("新版回复");
   await sidebar.getByRole("button", { name: "用户菜单" }).click();
   await page.getByRole("menuitem", { name: "退出登录" }).click();
   await signIn(page);
   await sidebar.getByRole("button", { name: "会失败", exact: true }).click();
-  await expect(log).toContainText("1 / 2");
-  await action("下一个版本").click();
+  await expect(action("重新生成")).toBeVisible();
+  await expect(log).not.toContainText("模拟回复");
   await expect(log).toContainText("新版回复");
   await input.fill("继续");
   await page.locator("#send-button").click();
   await expect(log.locator('[data-role="user"]')).toHaveCount(2);
-  await expect(action("上一个版本")).toHaveCount(0);
+  await expect(action("重新生成")).toHaveCount(1);
 });
 
 test("failed and stopped replies retain partial text and terminal state after reopening", async ({ page }) => {

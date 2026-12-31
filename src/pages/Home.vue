@@ -10,7 +10,7 @@ import USelect from "@nuxt/ui/components/Select.vue";
 import type { DropdownMenuItem } from "@nuxt/ui";
 import { AgentRunFailure, failureMessage, runAgent, type SavedRun } from "../api/tauri/agent";
 import {
-  connectHistory, createSession, deleteSession, disconnectHistory, openSession, refreshHistory, selectAnswer, type AnswerVersion, type SavedExchange,
+  connectHistory, createSession, deleteSession, disconnectHistory, openSession, refreshHistory, type SavedExchange,
 } from "../api/tauri/history";
 import { closePendingTools, updateReply, type Round } from "../state/reply";
 import { formatDuration, formatUsage } from "../state/runMetrics";
@@ -34,7 +34,7 @@ type Reply = {
   exchangeId?: string;
   durationMs?: number | null;
   metrics?: SavedExchange["metrics"];
-  versions: AnswerVersion[];
+  answerModel?: string;
 };
 type Message = { role: "user"; content: string } | Reply;
 type Conversation = {
@@ -49,14 +49,13 @@ type Conversation = {
   streaming: boolean;
   stopping: boolean;
   deleting: boolean;
-  selecting: boolean;
   history: "unopened" | "loading" | "ready" | "failed";
 };
 let nextKey = 0;
 function newConversation(model: string): Conversation {
   return reactive<Conversation>({
     key: ++nextKey, title: "", messages: [], draft: "", model, error: "",
-    response: null, streaming: false, stopping: false, deleting: false, selecting: false, history: "ready",
+    response: null, streaming: false, stopping: false, deleting: false, history: "ready",
   });
 }
 const current = shallowRef(newConversation(models[0]!));
@@ -70,7 +69,7 @@ const userMenuOpen = ref(false);
 const connectionId = crypto.randomUUID();
 const connecting = ref(false);
 const historyError = ref("");
-const blocked = computed(() => current.value.selecting || connecting.value || !!historyError.value || current.value.history !== "ready");
+const blocked = computed(() => connecting.value || !!historyError.value || current.value.history !== "ready");
 let disposed = false;
 let connected = false;
 
@@ -161,7 +160,7 @@ function startConversation() {
 }
 
 async function removeConversation(chat: Conversation) {
-  if (chat.response || chat.selecting || chat.deleting || chat.history === "loading") return;
+  if (chat.response || chat.deleting || chat.history === "loading") return;
   chat.deleting = true;
   try {
     if (chat.sessionId && !await deleteSession(connectionId, chat.sessionId)) throw new Error();
@@ -182,31 +181,11 @@ async function removeConversation(chat: Conversation) {
 function restoreReply(run: SavedExchange): Reply {
   return {
     role: "assistant", waiting: false, cancelled: run.status === "cancelled",
-    runId: run.runId, exchangeId: run.exchangeId, versions: run.versions,
+    runId: run.runId, exchangeId: run.exchangeId, answerModel: run.status === "succeeded" ? run.model : undefined,
     metrics: run.metrics, durationMs: run.metrics.durationMs,
     rounds: run.status === "succeeded" ? [{ number: run.metrics.rounds || 1, content: run.assistant, tools: [] }] : [],
     failure: run.status === "failed" ? failureMessage(run.errorCode) : undefined,
   };
-}
-
-async function switchVersion(displayed: Reply, runId: string) {
-  const chat = current.value;
-  if (blocked.value || chat.response || chat.deleting || !chat.sessionId || !displayed.runId
-      || chat.messages[chat.messages.length - 1] !== displayed || !displayed.versions.some((v) => v.runId === runId)) return;
-  chat.selecting = true;
-  chat.error = "";
-  try {
-    const chosen = await selectAnswer(connectionId, chat.sessionId, displayed.runId, runId);
-    if (disposed) return;
-    chat.messages[chat.messages.length - 1] = restoreReply(chosen);
-    if (models.includes(chosen.model)) chat.model = chosen.model;
-    conversations.value = [chat, ...conversations.value.filter((item) => item !== chat)];
-    if (current.value === chat) void scrollMessages();
-  } catch (error) {
-    chat.error = typeof error === "string" ? error : "无法切换回答版本，请重新加载对话。";
-  } finally {
-    chat.selecting = false;
-  }
 }
 
 async function sendMessage(previous?: Reply, model = current.value.model) {
@@ -222,7 +201,7 @@ async function sendMessage(previous?: Reply, model = current.value.model) {
   confirmDelete.value = null;
   if (!chat.title) chat.title = Array.from(text.replace(/\s+/g, " ")).slice(0, 36).join("");
   conversations.value = [chat, ...conversations.value.filter((item) => item !== chat)];
-  const reply = reactive<Reply>({ role: "assistant", rounds: [], waiting: true, cancelled: false, versions: [] });
+  const reply = reactive<Reply>({ role: "assistant", rounds: [], waiting: true, cancelled: false });
   if (previous) {
     chat.messages[chat.messages.length - 1] = reply;
   } else {
@@ -261,7 +240,7 @@ async function sendMessage(previous?: Reply, model = current.value.model) {
     } else {
       if (!reply.rounds.length) reply.rounds.push({ number: 1, content: "", tools: [] });
       reply.rounds[reply.rounds.length - 1]!.content = answer;
-      if (reply.runId) reply.versions = [...(previous?.versions ?? []), { runId: reply.runId, model }];
+      reply.answerModel = model;
     }
   } catch (error) {
     if (chat.response === response) {
@@ -275,8 +254,8 @@ async function sendMessage(previous?: Reply, model = current.value.model) {
     if (chat.response === response) {
       reply.waiting = false;
       closePendingTools(reply);
-      if (previous && (!reply.runId || (previous.versions.length && !reply.versions.length))) {
-        // An unsuccessful regeneration must leave the selected answer in place.
+      if (previous && (!reply.runId || (previous.answerModel && !reply.answerModel))) {
+        // An unsuccessful regeneration must leave the last successful answer in place.
         chat.messages[chat.messages.length - 1] = previous;
         if (!chat.error) chat.error = reply.failure ?? "已停止重新生成，保留原回答。";
       } else if (!reply.cancelled && !reply.failure && !reply.rounds.some((round) => round.content.trim() || round.tools.length)) {
@@ -405,9 +384,9 @@ async function scrollMessages() {
                 :duration="formatDuration(message.durationMs ?? null)" />
               <ReplyActions
                 v-if="index === messages.length - 1 && message.runId && !isSending"
-                :versions="message.versions" :run-id="message.runId" :model="current.model" :models="models"
-                :disabled="blocked || current.deleting" :selecting="current.selecting"
-                @retry="sendMessage(message, $event)" @select="switchVersion(message, $event)"
+                :answer-model="message.answerModel" :model="current.model" :models="models"
+                :disabled="blocked || current.deleting"
+                @retry="sendMessage(message, $event)"
               />
             </template>
           </article>
@@ -431,7 +410,7 @@ async function scrollMessages() {
             <USelect
               v-model="current.model"
               :items="models"
-              :disabled="isSending || current.selecting"
+              :disabled="isSending"
               :content="{ side: 'top', align: 'start', sideOffset: 8 }"
               aria-label="选择模型"
               color="neutral"

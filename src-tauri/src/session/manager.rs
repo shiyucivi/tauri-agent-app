@@ -28,7 +28,7 @@ pub(crate) struct LastExchange {
 
 #[derive(Default)]
 pub(crate) struct History {
-    // Only selected answers are model input. Every saved run advances the cursor.
+    // One pair per answered question. Failed attempts only advance the cursor.
     pub pairs: Vec<Exchange>,
     pub revision: u64,
     pub exchange_count: usize,
@@ -130,17 +130,13 @@ impl SessionTurn {
     pub(crate) fn prepare_retry(
         &mut self,
         displayed: Uuid,
-        question: Option<&str>,
-    ) -> Result<Uuid, &'static str> {
+        question: &str,
+    ) -> Result<(), &'static str> {
         let last = self.history.last.as_ref().ok_or("没有可重试的问题。")?;
-        if last.run_id != displayed
-            || question.is_some_and(|text| last.user != text)
-            || (question.is_none() && !last.answered)
-        {
+        if last.run_id != displayed || last.user != question {
             return Err("只能修改当前对话的最后一条回答。");
         }
-        let id = last.id;
-        self.target = Some(id);
+        self.target = Some(last.id);
         self.replace_answer = last.answered;
         if self
             .summary
@@ -149,7 +145,7 @@ impl SessionTurn {
         {
             self.summary = SummaryCache::default();
         }
-        Ok(id)
+        Ok(())
     }
 
     pub(crate) fn target(&self) -> Option<Uuid> {

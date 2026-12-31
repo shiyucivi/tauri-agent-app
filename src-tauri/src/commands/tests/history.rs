@@ -370,13 +370,12 @@ async fn retrying_an_unanswered_tail_keeps_the_previous_success_in_context() {
 }
 
 #[tokio::test]
-async fn regenerating_omits_the_old_answer_and_selection_changes_the_followup() {
+async fn regeneration_excludes_the_old_answer_and_followup_uses_the_latest_success() {
     let session = uuid::Uuid::new_v4();
     let exchange = uuid::Uuid::new_v4();
     let original = uuid::Uuid::new_v4();
     let saved = json!({"position":0,"exchangeId":exchange,"runId":original,"model":"qwen3.8-max",
-        "status":"succeeded","user":"question","assistant":"old","metrics":{},
-        "versions":[{"runId":original,"model":"qwen3.8-max"}]});
+        "status":"succeeded","user":"question","assistant":"old","metrics":{}});
     let attempt = |revision| {
         (
             "200 OK",
@@ -394,9 +393,7 @@ async fn regenerating_omits_the_old_answer_and_selection_changes_the_followup() 
             ),
             attempt(2),
             attempt(3),
-            ("409 Conflict", Value::Null),
-            ("200 OK", json!({"revision":4,"exchange":saved})),
-            receipt(1, 5),
+            receipt(1, 4),
         ],
     )
     .await;
@@ -460,7 +457,7 @@ async fn regenerating_omits_the_old_answer_and_selection_changes_the_followup() 
         assert_eq!(turn.summary.snapshot().unwrap().text, "includes old");
         assert_eq!((turn.revision(), turn.exchange_count()), (2, 1));
     }
-    let (events, rx) = channel();
+    let (events, _rx) = channel();
     let req = AgentRequest {
         model: "qwen3.8-flash".into(),
         message: "question".into(),
@@ -469,13 +466,6 @@ async fn regenerating_omits_the_old_answer_and_selection_changes_the_followup() 
         .run_agent("main", Some(session), Some(original), req, events)
         .await
         .unwrap();
-    let latest = serde_json::from_value(rx.try_iter().next().unwrap()["runId"].clone()).unwrap();
-    assert!(
-        state
-            .select_run("main", login, session, latest, original)
-            .await
-            .is_err()
-    );
     {
         let turn = state.sessions.begin("main", session).unwrap();
         assert_eq!(turn.history().len(), 1);
@@ -483,10 +473,6 @@ async fn regenerating_omits_the_old_answer_and_selection_changes_the_followup() 
         assert!(turn.summary.snapshot().is_none());
         assert_eq!(turn.revision(), 3);
     }
-    state
-        .select_run("main", login, session, latest, original)
-        .await
-        .unwrap();
     let (events, _rx) = channel();
     state
         .run_agent(
@@ -504,17 +490,13 @@ async fn regenerating_omits_the_old_answer_and_selection_changes_the_followup() 
         assert_eq!(req["input"][0]["content"], "question");
     }
     assert_eq!(requests[1].1["model"], "qwen3.8-flash");
-    assert_eq!(requests[2].1["input"][1]["content"], "old");
+    assert_eq!(requests[2].1["input"][1]["content"], "new");
     assert_eq!(requests[2].1["input"][2]["content"], "follow up");
     let calls = db.await.unwrap();
     assert_eq!(calls[1].1["exchangeId"], json!(exchange));
     assert_eq!(calls[2].1["exchangeId"], json!(exchange));
-    assert!(calls[3].0.starts_with(&format!(
-        "PUT /api/sessions/{session}/exchanges/{exchange}/selected-run "
-    )));
-    assert_eq!(calls[4].1, json!({"runId":original,"expectedRevision":3}));
-    assert_eq!(calls[5].1["expectedRevision"], 4);
-    assert!(calls[5].1.get("exchangeId").is_none());
+    assert_eq!(calls[3].1["expectedRevision"], 3);
+    assert!(calls[3].1.get("exchangeId").is_none());
 }
 
 #[tokio::test]
@@ -667,7 +649,7 @@ async fn sessions_replay_only_completed_exchanges_and_allow_model_changes() {
 async fn read_run_metadata_and_event_pages_independently() {
     let eid = uuid::Uuid::new_v4();
     let rid = uuid::Uuid::new_v4();
-    let mut data = json!({"runId":rid, "attempt":1, "model":"m", "selected":true, "status":"succeeded",
+    let mut data = json!({"runId":rid, "attempt":1, "model":"m", "status":"succeeded",
         "errorCode":null, "metrics":{"durationMs":0, "rounds":2, "toolCalls":0, "usage":{"totalTokens":18}}});
     let list = json!([data]);
     data["assistant"] = json!("answer");

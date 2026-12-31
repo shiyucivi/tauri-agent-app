@@ -3,9 +3,7 @@ import type { RunErrorCode } from "./agent";
 import type { RunMetrics } from "./runs";
 
 export type SessionInfo = { id: string; title: string; model: string };
-export type AnswerVersion = { runId: string; model: string };
 export type SavedExchange = {
-  versions: AnswerVersion[];
   exchangeId: string;
   runId: string;
   model: string;
@@ -33,10 +31,6 @@ export function disconnectHistory(connectionId: string) {
 
 export function openSession(connectionId: string, sessionId: string) {
   return invoke<SavedExchange[]>("session_open", { connectionId, sessionId });
-}
-
-export function selectAnswer(connectionId: string, sessionId: string, displayedRunId: string, runId: string) {
-  return invoke<SavedExchange>("session_select_run", { connectionId, sessionId, displayedRunId, runId });
 }
 
 export function createSession(connectionId: string): Promise<string> {

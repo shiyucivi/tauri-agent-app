@@ -1,13 +1,9 @@
 use super::ModelState;
-use crate::{
-    database::{DatabaseClient, EventPage, RunDetail, RunInfo, SavedExchange},
-    session::LastExchange,
-};
+use crate::database::{DatabaseClient, EventPage, RunDetail, RunInfo};
 use tauri::{State, Webview};
 use uuid::Uuid;
 
-// Reads do not take a turn lock or change the selected version. Re-check the
-// window binding after network I/O in case the user signed out while waiting.
+// Re-check the window binding after network I/O in case the user signed out.
 async fn read_history<T, F, Fut>(
     state: &ModelState,
     label: &str,
@@ -63,67 +59,4 @@ pub(crate) async fn history_run_events(
         db.run_events(run_id, cursor).await
     })
     .await
-}
-
-#[tauri::command]
-pub(crate) async fn session_select_run(
-    state: State<'_, ModelState>,
-    webview: Webview,
-    connection_id: Uuid,
-    session_id: Uuid,
-    displayed_run_id: Uuid,
-    run_id: Uuid,
-) -> Result<SavedExchange, &'static str> {
-    state
-        .select_run(
-            webview.label(),
-            connection_id,
-            session_id,
-            displayed_run_id,
-            run_id,
-        )
-        .await
-}
-
-impl ModelState {
-    pub(super) async fn select_run(
-        &self,
-        label: &str,
-        connection_id: Uuid,
-        session_id: Uuid,
-        displayed_run_id: Uuid,
-        run_id: Uuid,
-    ) -> Result<SavedExchange, &'static str> {
-        if displayed_run_id == run_id {
-            return Err("当前已选中该回答。");
-        }
-        let (client, mut turn) = self.with_database(label, connection_id, |client| {
-            let turn = self
-                .sessions
-                .begin(label, session_id)
-                .map_err(|_| "对话不可用或正在使用中。")?;
-            Ok((client.clone(), turn))
-        })?;
-        let id = turn.prepare_retry(displayed_run_id, None)?;
-        let selected = client
-            .select_run(session_id, id, run_id, turn.revision(), turn.position())
-            .await?;
-        self.with_database(label, connection_id, |_| {
-            let item = selected.exchange;
-            let pair = item.context_pair().ok_or("该版本没有完整回答。")?;
-            turn.acknowledge(
-                selected.revision,
-                LastExchange {
-                    id,
-                    run_id,
-                    user: pair.user.clone(),
-                    answered: true,
-                },
-            );
-            if !turn.commit(pair.user, pair.assistant) {
-                return Err("会话已关闭。");
-            }
-            Ok(item)
-        })
-    }
 }

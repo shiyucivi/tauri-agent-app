@@ -33,7 +33,6 @@ pub fn run() {
             commands::history::session_create,
             commands::history::session_open,
             commands::history::session_delete,
-            commands::runs::session_select_run,
             commands::runs::history_list_runs,
             commands::runs::history_load_run,
             commands::runs::history_run_events,

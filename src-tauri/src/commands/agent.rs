@@ -71,7 +71,7 @@ impl ModelState {
         if let Some(displayed) = retry_run_id {
             turn.as_mut()
                 .ok_or("没有可重试的会话。")?
-                .prepare_retry(displayed, Some(request.message.trim()))?;
+                .prepare_retry(displayed, request.message.trim())?;
         }
         let cancellation = turn
             .as_ref()

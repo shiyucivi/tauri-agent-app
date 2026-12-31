@@ -47,21 +47,6 @@ pub(crate) struct SavedExchange {
     pub assistant: Option<String>,
     pub error_code: Option<AgentError>,
     pub metrics: RunMetrics,
-    #[serde(default)]
-    pub versions: Vec<AnswerVersion>,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct AnswerVersion {
-    pub run_id: Uuid,
-    pub model: String,
-}
-
-#[derive(Deserialize)]
-pub(crate) struct Selection {
-    pub revision: u64,
-    pub exchange: SavedExchange,
 }
 
 impl SavedExchange {
@@ -136,7 +121,6 @@ pub(crate) struct RunInfo {
     pub attempt: u32,
     pub model: String,
     pub status: RunStatus,
-    pub selected: bool,
     pub error_code: Option<AgentError>,
     pub metrics: RunMetrics,
 }

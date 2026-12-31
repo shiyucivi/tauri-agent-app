@@ -66,7 +66,6 @@ function toggle() {
       <span class="flex flex-wrap items-center gap-x-2">
         <span class="font-medium text-default">第 {{ run.attempt }} 次 · {{ run.model }}</span>
         <span :class="{ 'text-error': run.status === 'failed', 'text-success': run.status === 'succeeded' }">{{ labels[run.status] }}</span>
-        <span v-if="run.selected" class="text-primary">已选用</span>
         <span aria-hidden="true" class="i-lucide-chevron-down ms-auto size-3.5" :class="{ 'rotate-180': expanded }" />
       </span>
       <span v-if="started" class="block">{{ started }}</span>
@@ -80,7 +79,7 @@ function toggle() {
     <div v-if="expanded" class="border-t border-default px-3 py-2">
       <p v-if="run.errorCode" class="text-error">{{ failureMessage(run.errorCode) }}</p>
       <div v-if="answer" class="mb-2">
-        <p class="font-medium">此版本的回答</p>
+        <p class="font-medium">本次执行的回答</p>
         <p class="text-sm leading-6 whitespace-pre-wrap text-default">{{ answer }}</p>
       </div>
       <p v-if="!replay">无法回放此记录的事件。</p>

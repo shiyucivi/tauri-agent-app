@@ -27,7 +27,7 @@
 
 ### 云端存储现状
 
-项目为 `TauriAgentDb`。[会话迁移](../tauri-agent-server/supabase/migrations) 已执行到阶段 2.4。四张表均启用 RLS。
+项目为 `TauriAgentDb`。[会话迁移](../tauri-agent-server/supabase/migrations) 由服务端仓库维护。四张表均启用 RLS。
 
 | 表 | 数据 |
 |---|---|
@@ -36,9 +36,9 @@
 | `public.agent_runs` | 运行 ID、模型、状态、回答或错误码、时间和统计 |
 | `public.agent_run_events` | 按序排列的展示事件，包含可回放的部分文字和工具进度 |
 
-会话和版本相关的 RPC 为 `agent_list_sessions`、`agent_load_session`、`agent_commit_run`、`agent_select_run`、`agent_delete_session`。最后一个问题支持重试、切换模型重新生成和选择成功版本。追加 Run 或修改选中版本会推进会话版本，问题数保持不变。成功、失败和用户停止均保存，只有成功且选中的回答会进入模型上下文。用 `revision` 检测并发修改。请求超时后可按原 Run ID 和原内容重发写入，不能自动重跑模型或工具。
+会话相关的 RPC 为 `agent_list_sessions`、`agent_load_session`、`agent_commit_run`、`agent_delete_session`。最后一个问题支持重试和更换模型重新生成。为同一问题追加 Run 会推进会话版本，问题数保持不变。成功、失败和用户停止均保存，每个问题只有最近一次成功回答会进入模型上下文。用 `revision` 检测并发修改。请求超时后可按原 Run ID 和原内容重发写入，不能自动重跑模型或工具。
 
-[执行历史](src/components/RunHistory.vue) 使用 [只读接口](src/api/tauri/runs.ts)。打开会话和切换版本均直接返回统计，不再附带事件。`agent_list_runs` 按问题列出所有尝试，`agent_load_run` 获取其他成功版本的正文，`agent_load_run_events` 按游标分页。查看执行过程不修改选中版本、摘要、模型上下文或 `revision`。主请求与摘要请求的 Token 单独保存，界面合计展示。
+[执行历史](src/components/RunHistory.vue) 使用 [只读接口](src/api/tauri/runs.ts)。打开会话时直接返回统计，不再附带事件。`agent_list_runs` 按问题列出所有尝试，`agent_load_run` 获取更早的成功回答的正文，`agent_load_run_events` 按游标分页。查看执行过程不修改当前回答、摘要、模型上下文或 `revision`。主请求与摘要请求的 Token 单独保存，界面合计展示。
 
 **验证缺口**　已做线上数据库回滚测试、匿名访问拒绝测试和本地模拟接口测试。还未用真实账号在桌面端完整验证登录、发送、重启、恢复、追问、删除的全过程。可在有测试账号和模型配置时补做，使用无敏感内容的专用测试会话。
 

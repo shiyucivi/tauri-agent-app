@@ -24,7 +24,7 @@ Hash 路由使用 `/#/login` 和 `/#/`。旧的 `/#/settings` 链接会回到聊
 
 `../tauri-agent-server/` 是独立 Git 仓库中的 Axum 服务。密码由 Supabase Auth 存储和验证，`public.users` 仅保存与 `auth.users.id` 关联的用户资料。后端使用 Publishable key 调用 Supabase Auth，并通过 `/auth/v1/user` 验证受保护请求中的 Bearer JWT；用户资料查询也携带该用户的令牌，由 RLS 限制为自己的资料。客户端不能创建资料、读取他人资料或修改邮箱、用户 ID。
 
-服务端管理数据库配置和迁移。已有项目无需重跑迁移。新环境的用户资料、会话表和 RPC 前置条件见 [Server 开发说明](../tauri-agent-server/README.md)。
+服务端管理数据库配置和迁移。已有项目按顺序补齐缺少的迁移。新环境的用户资料、会话表和 RPC 前置条件见 [Server 开发说明](../tauri-agent-server/README.md)。
 
 在 Supabase Dashboard 的 Authentication → Users → Add user → Create new user 创建邮箱密码用户，并为管理员创建的测试账号开启确认状态。不要把密码插入 `public.users`。也可以在 `../tauri-agent-server/.env` 单独设置服务端 `SUPABASE_SECRET_KEY`，再使用管理员脚本生成随机密码并创建一个已确认用户：
 
@@ -59,7 +59,6 @@ npm run tauri dev
 | GET | `/api/runs/{id}` | 读取单次执行的概览、所属问题 ID 和回答正文 |
 | GET | `/api/runs/{id}/events?cursor=0&limit=30` | 按事件顺序分页返回 `{runId, events, nextCursor}` |
 | POST | `/api/sessions/{id}/runs` | 按预期版本提交运行结果并获取回执 |
-| PUT | `/api/sessions/{id}/exchanges/{exchangeId}/selected-run` | 持久化最后一个问题选中的回答版本 |
 | DELETE | `/api/sessions/{id}` | 删除对话和所属问答 |
 | GET | `/health` | 本地服务存活状态 |
 
@@ -123,17 +122,16 @@ cargo run --manifest-path src-tauri/Cargo.toml --example agent_translate
 - 模型成功且云端确认保存后，`SessionTurn::commit` 追加一对 `Exchange`，包含用户原文和最终回答。失败和取消的记录供界面回放，不进入模型上下文，也不更新摘要。切换模型仍保留当前会话上下文。
 - `ResponsesAdapter` 按时间顺序发送预算内的历史问答，再追加当前问题。工具调用、工具返回值和加密推理项只在同一次运行中回放。
 
-### 重试、重新生成与版本选择
+### 重试与重新生成
 
 - 最后一条回复失败或已停止时，点击「重试」会再次执行原问题。成功后点击「重新生成」可使用输入框当前模型生成另一版回答，旁边的下拉箭头可直接选择模型并执行。输入框草稿保持不变。
-- 任务重跑会分配新 Run ID，可能再次使用工具。每个 Run 都保存在同一个 Exchange 下。重新生成失败或停止时保留原回答。只有成功的版本可通过左右箭头切换。
-- 切换版本由 [session_select_run](src-tauri/src/commands/runs.rs) 调用 Server，在云端确认后替换内存中的最后一组问答，并恢复对应的模型和统计。操作不会调用模型或工具。
-- 重试尚未回答的问题时保留全部成功历史。重新生成已有回答时，只把问题之前的成功问答和当前问题发给模型，排除旧回答及覆盖它的摘要。继续发送后，前面问题的版本固定。
+- 任务重跑会分配新 Run ID，可能再次使用工具。每个 Run 都保存在同一个 Exchange 下。重新生成失败或停止时保留原回答。同一问题有多次成功回答时，界面显示最近一次成功的回答。
+- 重试尚未回答的问题时保留全部成功历史。重新生成已有回答时，只把问题之前的成功问答和当前问题发给模型，排除旧回答及覆盖它的摘要。继续发送后，之前的问题无法重新生成。
 
 ### 执行历史和统计
 
-- 每个已保存问题都可点「执行历史」查看全部尝试。列表按最近一次在前排列，显示成功、失败或已停止状态、模型、轮次、工具调用次数、Token 用量与耗时。标有「已选用」的回答会进入后续上下文。
-- 展开某次执行才读取过程，查看未选中的成功版本时单独读取回答。事件每页 30 条，可继续加载，失败时从当前页重试。已加载的页在当前回答组件内复用。浏览历史不调用工具或模型，不修改回答版本、输入草稿或摘要。
+- 每个已保存问题都可点「执行历史」查看全部尝试。列表按最近一次在前排列，显示成功、失败或已停止状态、模型、轮次、工具调用次数、Token 用量与耗时。
+- 展开某次执行才读取过程，查看更早的成功记录时单独读取回答。事件每页 30 条，可继续加载，失败时从当前页重试。已加载的页在当前回答组件内复用。浏览历史不调用工具或模型，不修改当前回答、输入草稿或摘要。
 - 保存成功后，`agent_run` 返回 `{answer, saved}`，其中 `saved` 含 `runId, exchangeId, durationMs`。耗时从 Agent 开始运行计至结束，包括工具与摘要请求，排除历史保存耗时。旧数据可能没有耗时，页面会显示「耗时未记录」。
 - 实时进度和历史概览共用 [用量格式化](src/state/runMetrics.ts)。只计算实际已上报的 Token，主轮次与摘要请求分开累计。上报不完整时显示覆盖比例，未上报时不使用本地估算值填充。
 
@@ -152,7 +150,7 @@ cargo run --manifest-path src-tauri/Cargo.toml --example agent_translate
 
 1. 首次发送在本地创建会话。Rust 分配 `runId`，在 Agent 返回成功、失败或用户停止时通过 [运行接口](src-tauri/src/database/runs.rs) 提交。首次运行失败或取消也会创建云端会话。会话在运行中被销毁、IPC 断开或进程退出时，尚未提交的记录可能丢失。
 2. `agent_commit_run` 在同一事务中保存问题、Run 和事件，使用 `expectedRevision` 检测并发修改。Rust 校验回执中的版本、位置及 ID 后推进本地游标。网络请求失败或网关暂时不可用时，桌面端最多原样重发一次写入，模型和工具不重复执行。若仍无法确认保存结果，请重新登录核对云端记录。
-3. `agent_list_sessions` 按最近保存时间排序。`agent_load_session` 返回所有问题和对应的执行结果。界面恢复失败原因、取消状态和统计，展开执行历史时再读取中断前的部分文字和工具事件。仅选中的成功回答进入下一次模型请求，摘要的 `covered` 也只计入这些回答。历史回放不会再次调用模型或工具。
+3. `agent_list_sessions` 按最近保存时间排序。`agent_load_session` 返回所有问题和对应的执行结果。界面恢复失败原因、取消状态和统计，展开执行历史时再读取中断前的部分文字和工具事件。每个问题只有最近一次成功回答进入下一次模型请求，摘要的 `covered` 也只计入这些回答。历史回放不会再次调用模型或工具。
 4. 展示记录包含各轮可见文字、Token 统计、工具名称、允许展示的参数及执行状态。原始参数分片、预览、工具结果和内部推理协议项不写入展示记录。用户消息和模型回答本身可能包含敏感信息。
 5. `session_disconnect` 释放当前窗口的内存状态。`agent_delete_session` 删除所选会话及其摘要，并通过外键级联删除问答。独立 Rust 示例和省略 `sessionId` 的任务不写入云端历史。
 
@@ -295,7 +293,7 @@ npm run tauri build
 - `src/main.ts`：Vue 应用入口；全局样式为 `src/styles.css`。
 - `src-tauri/src/`：Rust 入口。
 - `src-tauri/src/api_config.rs` 负责模型 API 配置和校验。
-- [src-tauri/src/database.rs](src-tauri/src/database.rs) 是服务端数据接口的模块入口。`database/client.rs` 管理 HTTP 客户端、账号核对和令牌，`database/models.rs` 定义请求与响应类型，`database/history.rs` 负责会话查询和删除，`database/runs.rs` 负责运行结果提交、选择回答与回执校验。新增业务接口时，可在同目录添加模块并为 `DatabaseClient` 实现对应方法，复用带鉴权的 `get` 和 `request`。
+- [src-tauri/src/database.rs](src-tauri/src/database.rs) 是服务端数据接口的模块入口。`database/client.rs` 管理 HTTP 客户端、账号核对和令牌，`database/models.rs` 定义请求与响应类型，`database/history.rs` 负责会话查询和删除，`database/runs.rs` 负责运行结果提交、执行历史查询与回执校验。新增业务接口时，可在同目录添加模块并为 `DatabaseClient` 实现对应方法，复用带鉴权的 `get` 和 `request`。
 - `src-tauri/src/llm.rs`：LLM 模块入口。
 - `src-tauri/src/llm/responses.rs`：Responses 文本、多轮历史和工具调用。
 - `src-tauri/src/llm/responses_structured.rs`：结构化输出调用和行动计划解析。

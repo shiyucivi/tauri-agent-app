@@ -18,7 +18,6 @@ export type RunInfo = {
   attempt: number;
   model: string;
   status: "succeeded" | "failed" | "cancelled";
-  selected: boolean;
   errorCode: RunErrorCode | null;
   metrics: RunMetrics;
 };

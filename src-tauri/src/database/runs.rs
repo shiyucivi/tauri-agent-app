@@ -1,7 +1,4 @@
-use super::{
-    CommitRun, DatabaseClient, EventPage, RunDetail, RunInfo, RunStatus,
-    models::{RunReceipt, Selection},
-};
+use super::{CommitRun, DatabaseClient, EventPage, RunDetail, RunInfo, models::RunReceipt};
 use reqwest::{Method, StatusCode};
 use uuid::Uuid;
 
@@ -80,45 +77,5 @@ impl DatabaseClient {
                 _ => Err(UNKNOWN),
             };
         }
-    }
-
-    pub(crate) async fn select_run(
-        &self,
-        session: Uuid,
-        exchange: Uuid,
-        run_id: Uuid,
-        revision: u64,
-        position: usize,
-    ) -> Result<Selection, &'static str> {
-        let path = format!("sessions/{session}/exchanges/{exchange}/selected-run");
-        let body = serde_json::json!({"runId":run_id,"expectedRevision":revision});
-        let response = self
-            .request(Method::PUT, &path)
-            .json(&body)
-            .send()
-            .await
-            .map_err(|_| UNKNOWN)?;
-        match response.status() {
-            StatusCode::CONFLICT => return Err("版本已变化或不是最后一条回答，请重新加载对话。"),
-            StatusCode::UNAUTHORIZED => return Err("登录已失效，请重新登录。"),
-            StatusCode::OK => {}
-            _ => return Err(UNKNOWN),
-        }
-        let result: Selection = response.json().await.map_err(|_| UNKNOWN)?;
-        let item = &result.exchange;
-        if result.revision != revision + 1
-            || item.position != position
-            || item.exchange_id != exchange
-            || item.run_id != run_id
-            || item.status != RunStatus::Succeeded
-            || item.assistant.as_ref().is_none_or(|s| s.trim().is_empty())
-            || !item
-                .versions
-                .iter()
-                .any(|v| v.run_id == run_id && v.model == item.model)
-        {
-            return Err(UNKNOWN);
-        }
-        Ok(result)
     }
 }
