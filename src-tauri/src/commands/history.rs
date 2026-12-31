@@ -1,8 +1,7 @@
 use super::ModelState;
 use crate::{
-    context::SummaryCache,
     database::{DatabaseClient, SavedExchange, SessionInfo},
-    session::SessionError,
+    session::{History, LastExchange, SessionError},
 };
 use tauri::{State, Webview};
 use uuid::Uuid;
@@ -21,20 +20,27 @@ impl ModelState {
             .load_session(session_id)
             .await
             .map_err(|_| "无法读取云端对话，请检查网络或重新登录。")?;
-        let history = saved
+        let pairs = saved
             .exchanges
             .iter()
-            .map(|item| item.pair.clone())
+            .filter_map(SavedExchange::context_pair)
             .collect();
         // The user may have signed out while the network request was pending.
         self.with_database(label, connection_id, |_| {
+            let history = History {
+                pairs,
+                summary: saved.summary,
+                revision: saved.revision,
+                exchange_count: saved.exchanges.len(),
+                last: saved.exchanges.last().map(|item| LastExchange {
+                    id: item.exchange_id,
+                    run_id: item.run_id,
+                    user: item.user.clone(),
+                    answered: item.assistant.is_some(),
+                }),
+            };
             self.sessions
-                .restore(
-                    label,
-                    session_id,
-                    history,
-                    SummaryCache::restore(saved.summary),
-                )
+                .restore(label, session_id, history)
                 .map_err(|_| "对话正在使用中。")?;
             Ok(saved.exchanges)
         })

@@ -16,7 +16,7 @@
 | 2. 流式输出 | [Responses 适配器](src-tauri/src/agent/responses.rs) 和 [流解析](src-tauri/src/agent/responses/stream.rs) 产生模型事件。Agent 将其转换成 [AgentEvent](src-tauri/src/agent/event.rs)，经 [事件转发](src-tauri/src/commands/agent/events.rs)、[前端 API](src/api/tauri/agent.ts) 到 [聊天页](src/pages/Home.vue)。页面显示文字、工具生成进度、允许展示的参数和执行结果状态。 |
 | 3. Session | [SessionManager](src-tauri/src/session/manager.rs) 按窗口管理会话，单个会话同一时间只运行一个任务。不同会话可切换。只把成功的用户问题和最终回答组成 `Exchange` 供后续追问。 |
 | 4. Context | [窗口构建](src-tauri/src/context/builder.rs) 保留近期完整问答，[滚动摘要](src-tauri/src/context/compressor.rs) 用当前模型合并旧摘要和新增旧问答，失败时退回滑动窗口。[本地估算](src-tauri/src/context/token_counter.rs) 用于预算，服务端用量在 [TokenSummary](src/components/TokenSummary.vue) 展示。 |
-| 5. Supabase PostgreSQL | [历史命令](src-tauri/src/commands/history.rs) 和[窗口状态](src-tauri/src/commands/state.rs) 管理登录绑定和令牌同步。[Agent 命令](src-tauri/src/commands/agent.rs) 通过[会话接口](src-tauri/src/database/history.rs) 调用 [Server](../tauri-agent-server/src/api/sessions.rs)。Server 负责访问 Supabase。成功写入云端后才提交内存历史。 |
+| 5. Supabase PostgreSQL | [历史命令](src-tauri/src/commands/history.rs) 和[窗口状态](src-tauri/src/commands/state.rs) 管理登录绑定和令牌同步。[Agent 命令](src-tauri/src/commands/agent.rs) 通过[运行接口](src-tauri/src/database/runs.rs) 调用 [Server](../tauri-agent-server/src/api/sessions.rs)。Server 负责访问 Supabase。成功写入云端后才提交内存历史。 |
 
 ### 后续开发要保留的行为
 
@@ -27,14 +27,18 @@
 
 ### 云端存储现状
 
-项目为 `TauriAgentDb`。[迁移文件](../tauri-agent-server/supabase/migrations/20261227130654_create_agent_history.sql) 已经应用到现有项目，无需重复执行。会话接口迁移沿用原表和 RPC，尚未拆分 Run 和 Event。已移除 SQLite 依赖，没有自动上传旧本地记录。
+项目为 `TauriAgentDb`。[会话迁移](../tauri-agent-server/supabase/migrations) 已执行到阶段 2.4。四张表均启用 RLS。
 
 | 表 | 数据 |
 |---|---|
-| `public.agent_sessions` | 会话 ID、所属用户、标题、最近模型、问答数量、滚动摘要 JSON（模型、覆盖组数、摘要正文）、创建与更新时间。 |
-| `public.agent_exchanges` | 按 `(session_id, position)` 唯一定位的一组问答，含用户原文、最终回答、模型、展示事件 JSON 和创建时间。展示事件可包含工具参数白名单、执行状态和 Token 统计。 |
+| `public.agent_sessions` | 账号、标题、最近模型、提问总数、版本号和成功问答摘要 |
+| `public.agent_exchanges` | 用户原文和从 0 开始的提问顺序 |
+| `public.agent_runs` | 运行 ID、模型、状态、回答或错误码、时间和统计 |
+| `public.agent_run_events` | 按序排列的展示事件，包含可回放的部分文字和工具进度 |
 
-四个 RPC 为 `agent_list_sessions`、`agent_load_session`、`agent_append_exchange`、`agent_delete_session`。两张表都启用了 RLS。追加时在同一个事务里更新会话并写入问答，使用问答数量检测并发修改。重新登录可以加载云端版本，目前没有实时同步或离线队列。网络中断后提交结果可能未知，不要自动重跑带副作用的任务。
+会话和版本相关的 RPC 为 `agent_list_sessions`、`agent_load_session`、`agent_commit_run`、`agent_select_run`、`agent_delete_session`。最后一个问题支持重试、切换模型重新生成和选择成功版本。追加 Run 或修改选中版本会推进会话版本，问题数保持不变。成功、失败和用户停止均保存，只有成功且选中的回答会进入模型上下文。用 `revision` 检测并发修改。请求超时后可按原 Run ID 和原内容重发写入，不能自动重跑模型或工具。
+
+[执行历史](src/components/RunHistory.vue) 使用 [只读接口](src/api/tauri/runs.ts)。打开会话和切换版本均直接返回统计，不再附带事件。`agent_list_runs` 按问题列出所有尝试，`agent_load_run` 获取其他成功版本的正文，`agent_load_run_events` 按游标分页。查看执行过程不修改选中版本、摘要、模型上下文或 `revision`。主请求与摘要请求的 Token 单独保存，界面合计展示。
 
 **验证缺口**　已做线上数据库回滚测试、匿名访问拒绝测试和本地模拟接口测试。还未用真实账号在桌面端完整验证登录、发送、重启、恢复、追问、删除的全过程。可在有测试账号和模型配置时补做，使用无敏感内容的专用测试会话。
 
@@ -44,7 +48,7 @@
 
 **验收场景**　会话 A 选择本机目录后显示目录名，切到会话 B 看不到 A 的授权。A 可解除或更换目录。重启、退出登录或从云端重新打开对话后必须重新选择。没有目录时仍可聊天和使用计算器。
 
-1. **先定授权生命周期。** 建议按窗口、当前登录连接和会话绑定。注意 [Home.vue](src/pages/Home.vue) 在首次发送时才调用 `session_create`。若用户先选目录，可在选择成功时创建内存会话并复用其 ID，首次成功问答前不写云端。检查新建空对话、删除空对话和取消选择的行为。
+1. **先定授权生命周期。** 建议按窗口、当前登录连接和会话绑定。注意 [Home.vue](src/pages/Home.vue) 在首次发送时才调用 `session_create`。若用户先选目录，可在选择成功时创建内存会话并复用其 ID，首次运行结束前不写云端。检查新建空对话、删除空对话和取消选择的行为。
 2. **让 Rust 持有真实根目录。** 建议新增 `src-tauri/src/workspace.rs`、`workspace/manager.rs`、`workspace/path.rs`。由用户通过原生目录选择器授权，前端只接收展示名称和绑定状态。核对 Tauri 2 对话框插件、能力配置和 [命令注册](src-tauri/src/lib.rs)，不要开放任意文件系统权限。
 3. **建立统一的路径检查。** 模型只能提交工作空间内的相对路径。测试绝对路径、父目录穿越、Windows 盘符与 UNC、符号链接和目录联接越界。创建新文件时校验已有父目录，并在实际打开时防止路径被替换。不要仅靠字符串前缀判断。
 4. **处理并发与失效。** 建议运行中禁止更换目录，先停止任务再切换。退出、刷新、删除会话时释放授权。目录选择器晚返回时重新核对原窗口、连接和会话，防止授权落到另一个对话。

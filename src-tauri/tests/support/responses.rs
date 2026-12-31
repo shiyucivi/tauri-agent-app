@@ -60,6 +60,10 @@ pub(super) async fn mock_responses(
             let request = if length == 0 { Value::Null } else {
                 serde_json::from_slice(&bytes[header_end..header_end + length]).unwrap()
             };
+            let body = match request.get("runId").and_then(Value::as_str) {
+                Some(id) => body.replace("$RUN_ID", id),
+                None => body,
+            };
             let response = format!(
                 "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()

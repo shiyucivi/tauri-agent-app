@@ -1,6 +1,6 @@
 use super::{
     DatabaseClient,
-    models::{AppendExchange, Conversation, SessionInfo, SessionList},
+    models::{Conversation, RunStatus, SessionInfo, SessionList},
 };
 use anyhow::{Result, ensure};
 use reqwest::{Method, StatusCode};
@@ -17,43 +17,36 @@ impl DatabaseClient {
         let mut chat: Conversation = self.get(&format!("sessions/{id}")).await?;
         ensure!(
             chat.exchange_count > 0
+                && chat.revision >= chat.exchange_count as u64
+                && chat.revision < i64::MAX as u64
                 && chat.exchange_count == chat.exchanges.len()
                 && chat
                     .exchanges
                     .iter()
                     .enumerate()
-                    .all(|(i, pair)| pair.position == i),
+                    .all(|(i, item)| item.position == i
+                        && match item.status {
+                            RunStatus::Succeeded =>
+                                item.assistant
+                                    .as_ref()
+                                    .is_some_and(|a| !a.trim().is_empty())
+                                    && item.error_code.is_none(),
+                            RunStatus::Failed =>
+                                item.assistant.is_none() && item.error_code.is_some(),
+                            RunStatus::Cancelled =>
+                                item.assistant.is_none() && item.error_code.is_none(),
+                        }),
             "incomplete history"
         );
-        chat.summary = chat.summary.filter(|s| {
-            s.covered > 0 && s.covered <= chat.exchange_count && !s.text.trim().is_empty()
-        });
+        let successful = chat
+            .exchanges
+            .iter()
+            .filter(|item| item.status == RunStatus::Succeeded)
+            .count();
+        chat.summary = chat
+            .summary
+            .filter(|s| s.covered > 0 && s.covered <= successful && !s.text.trim().is_empty());
         Ok(chat)
-    }
-
-    pub(crate) async fn append_exchange(
-        &self,
-        id: Uuid,
-        exchange: AppendExchange<'_>,
-    ) -> Result<(), &'static str> {
-        const UNKNOWN: &str = "无法确认云端保存结果，请检查网络并重新登录查看历史。";
-        let response = self
-            .request(Method::POST, &format!("sessions/{id}/exchanges"))
-            .json(&exchange)
-            .send()
-            .await
-            .map_err(|_| UNKNOWN)?;
-        match response.status() {
-            StatusCode::NO_CONTENT => Ok(()),
-            StatusCode::CONFLICT => {
-                Err("云端对话已更新或已删除，本次问答未保存。请重新登录加载最新记录。")
-            }
-            StatusCode::PAYLOAD_TOO_LARGE => Err("本次问答内容过大，未能保存。"),
-            StatusCode::UNAUTHORIZED => Err("登录已失效，本次问答未保存，请重新登录。"),
-            StatusCode::BAD_REQUEST => Err("本次问答格式无效，未能保存。"),
-            StatusCode::TOO_MANY_REQUESTS => Err("请求过于频繁，本次问答未保存。"),
-            _ => Err(UNKNOWN),
-        }
     }
 
     pub(crate) async fn delete_session(&self, id: Uuid) -> Result<bool> {

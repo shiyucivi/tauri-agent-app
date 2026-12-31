@@ -6,7 +6,7 @@
 
 试试输入“请使用计算器，先计算 123 × 456，再把结果除以 12”。模型可以自行决定是否调用工具。桌面端目前只注册计算器，文件读写需在 Rust 中预先授权，可使用下方的翻译示例体验。
 
-Hash 路由使用 `/#/login` 和 `/#/`。旧的 `/#/settings` 链接会回到聊天页，未登录时先进入登录页。桌面端将成功问答保存到 Supabase PostgreSQL。换设备或重启后，登录同一账号即可从侧边栏打开云端历史。未发送的草稿和未完成的回复只保留在本次登录期间。
+Hash 路由使用 `/#/login` 和 `/#/`。旧的 `/#/settings` 链接会回到聊天页，未登录时先进入登录页。桌面端将成功、失败和手动停止的执行记录保存到 Supabase PostgreSQL。换设备或重启后，登录同一账号即可从侧边栏打开云端历史。未发送的草稿只保留在本次登录期间。
 
 ## 桌面模型配置
 
@@ -54,8 +54,12 @@ npm run tauri dev
 | GET | `/api/auth/me` | Bearer JWT，返回当前用户资料 |
 | POST | `/api/auth/logout` | Bearer JWT，撤销当前会话的刷新令牌 |
 | GET | `/api/sessions` | 获取当前用户的对话列表 |
-| GET | `/api/sessions/{id}` | 读取完整问答、摘要和展示记录 |
-| POST | `/api/sessions/{id}/exchanges` | 按预期位置追加成功问答 |
+| GET | `/api/sessions/{id}` | 读取问答、会话摘要和当前显示的执行统计，不含事件 |
+| GET | `/api/exchanges/{id}/runs` | 按尝试次数倒序返回该问题的全部执行概览，不含回答正文和事件 |
+| GET | `/api/runs/{id}` | 读取单次执行的概览、所属问题 ID 和回答正文 |
+| GET | `/api/runs/{id}/events?cursor=0&limit=30` | 按事件顺序分页返回 `{runId, events, nextCursor}` |
+| POST | `/api/sessions/{id}/runs` | 按预期版本提交运行结果并获取回执 |
+| PUT | `/api/sessions/{id}/exchanges/{exchangeId}/selected-run` | 持久化最后一个问题选中的回答版本 |
 | DELETE | `/api/sessions/{id}` | 删除对话和所属问答 |
 | GET | `/health` | 本地服务存活状态 |
 
@@ -114,25 +118,41 @@ cargo run --manifest-path src-tauri/Cargo.toml --example agent_translate
 可以先发送“我的项目叫青竹”，再追问“刚才的项目叫什么？”。新建对话后，第二个对话没有此前的消息。切回原对话可以接着聊。
 
 - `session_id` 标识一段对话。`run_id` 标识一次发送，`round` 是这次发送内部第几次请求模型。每次发送重新计算轮次和工具调用次数。
-- Vue 在首次发送时调用 `session_create`，后续只传 `sessionId`、当前消息、所选模型和事件通道。侧边栏使用首条消息作为标题，按最近发送顺序排列。确认删除后调用 `session_delete`。
+- Vue 在首次发送时调用 `session_create`，后续传入 `sessionId`、当前消息、所选模型和事件通道。重试和重新生成还会传入当前展示的 `retryRunId`。侧边栏使用首条消息作为标题，按最近发送顺序排列。确认删除后调用 `session_delete`。
 - `src-tauri/src/session/manager.rs` 按窗口隔离会话。`SessionManager::begin` 独占当前会话，同一会话同时只能运行一个任务。取消只影响当前任务，删除前须先停止生成。退出或刷新时中止该窗口的会话任务。
-- 模型成功且云端确认保存后，`SessionTurn::commit` 追加一对 `Exchange`，包含用户原文和最终回答。失败、取消或事件通道断开时不提交。页面保留已显示的片段，模型只收到已提交的问答。切换模型仍保留当前会话上下文。
+- 模型成功且云端确认保存后，`SessionTurn::commit` 追加一对 `Exchange`，包含用户原文和最终回答。失败和取消的记录供界面回放，不进入模型上下文，也不更新摘要。切换模型仍保留当前会话上下文。
 - `ResponsesAdapter` 按时间顺序发送预算内的历史问答，再追加当前问题。工具调用、工具返回值和加密推理项只在同一次运行中回放。
+
+### 重试、重新生成与版本选择
+
+- 最后一条回复失败或已停止时，点击「重试」会再次执行原问题。成功后点击「重新生成」可使用输入框当前模型生成另一版回答，旁边的下拉箭头可直接选择模型并执行。输入框草稿保持不变。
+- 任务重跑会分配新 Run ID，可能再次使用工具。每个 Run 都保存在同一个 Exchange 下。重新生成失败或停止时保留原回答。只有成功的版本可通过左右箭头切换。
+- 切换版本由 [session_select_run](src-tauri/src/commands/runs.rs) 调用 Server，在云端确认后替换内存中的最后一组问答，并恢复对应的模型和统计。操作不会调用模型或工具。
+- 重试尚未回答的问题时保留全部成功历史。重新生成已有回答时，只把问题之前的成功问答和当前问题发给模型，排除旧回答及覆盖它的摘要。继续发送后，前面问题的版本固定。
+
+### 执行历史和统计
+
+- 每个已保存问题都可点「执行历史」查看全部尝试。列表按最近一次在前排列，显示成功、失败或已停止状态、模型、轮次、工具调用次数、Token 用量与耗时。标有「已选用」的回答会进入后续上下文。
+- 展开某次执行才读取过程，查看未选中的成功版本时单独读取回答。事件每页 30 条，可继续加载，失败时从当前页重试。已加载的页在当前回答组件内复用。浏览历史不调用工具或模型，不修改回答版本、输入草稿或摘要。
+- 保存成功后，`agent_run` 返回 `{answer, saved}`，其中 `saved` 含 `runId, exchangeId, durationMs`。耗时从 Agent 开始运行计至结束，包括工具与摘要请求，排除历史保存耗时。旧数据可能没有耗时，页面会显示「耗时未记录」。
+- 实时进度和历史概览共用 [用量格式化](src/state/runMetrics.ts)。只计算实际已上报的 Token，主轮次与摘要请求分开累计。上报不完整时显示覆盖比例，未上报时不使用本地估算值填充。
 
 ### Supabase PostgreSQL 会话持久化
 
-登录、刷新和退出由 Vue 的 `api/http/auth.ts` 直接请求 Server。会话操作由 Vue 的 `api/tauri/history.ts` 调用本机 Rust 命令，Rust 通过 `DatabaseClient` 访问 Server，再由 Server 调用 Supabase。创建会话只分配本地 ID。生成结束后，Rust 在同一把会话锁内完成云端追加和内存提交，页面无需再次上传回答。
+登录、刷新和退出由 Vue 的 `api/http/auth.ts` 直接请求 Server。会话操作由 Vue 的 `api/tauri/history.ts` 和 `api/tauri/runs.ts` 调用本机 Rust 命令，Rust 通过 `DatabaseClient` 访问 Server，再由 Server 调用 Supabase。创建会话只分配本地 ID。生成结束后，Rust 在同一把会话锁内完成云端追加和内存提交，页面无需再次上传回答。
 
-先启动支持会话接口的 Server，再更新桌面端。登录和历史请求共用 `VITE_API_URL`。桌面应用不再读取或编译 Supabase 配置。原有迁移文件现由 [Server 维护](../tauri-agent-server/supabase/migrations/20261227130654_create_agent_history.sql)，本次切换沿用已部署的表、权限和 RPC。旧版本本地数据库不会被读取、删除或自动上传。
+本版桌面端需要配套的 [Server 和数据库迁移](../tauri-agent-server/README.md)。登录和历史请求共用 `VITE_API_URL`。桌面端不读取 Supabase 配置，Server 使用调用者 JWT 访问四张启用 RLS 的表。
 
 | 表 | 内容 |
 |---|---|
-| `public.agent_sessions` | 每个会话一行，记录 UUID、所属用户、首个成功问题生成的标题、最近使用的模型、问答数量、滚动摘要 JSON（模型、覆盖组数和正文）、创建与更新时间 |
-| `public.agent_exchanges` | 每组成功问答一行，以会话 UUID 和从 0 开始的顺序号为主键，记录问题、最终回答、本次模型、展示事件 JSON 及创建时间 |
+| `agent_sessions` | 所属用户、标题、最近模型、提问数量、版本和摘要 |
+| `agent_exchanges` | 用户原文和从 0 开始的提问顺序 |
+| `agent_runs` | 实际运行 ID、模型、终态、回答或错误码、时间和用量 |
+| `agent_run_events` | 每次运行按序保存的展示事件 |
 
-1. Rust 的 [会话模块](src-tauri/src/database/history.rs) 通过 [DatabaseClient](src-tauri/src/database/client.rs) 调用 Server。Server 核验用户并转发用户 JWT，四个 RPC 均以调用者身份执行，两张表都启用 RLS。用户身份来自 `auth.uid()`，客户端用户 ID 只用于核对当前账号。匿名角色没有访问权限。
-2. `agent_list_sessions` 按最近成功提交时间加载标题。点击旧对话时，`agent_load_session` 按顺序读取问答并恢复摘要、最后使用的模型和展示记录。重放不会执行工具或发起模型请求。
-3. 空会话首次成功时才入库。`agent_append_exchange` 在一个事务中更新会话并追加问答，以问答数量检测并发修改。其他设备已更新或删除会话时，当前写入会被拒绝。网络中断时提交结果可能未知，请重新登录查看云端记录。当前版本没有实时同步或离线写入队列。
+1. 首次发送在本地创建会话。Rust 分配 `runId`，在 Agent 返回成功、失败或用户停止时通过 [运行接口](src-tauri/src/database/runs.rs) 提交。首次运行失败或取消也会创建云端会话。会话在运行中被销毁、IPC 断开或进程退出时，尚未提交的记录可能丢失。
+2. `agent_commit_run` 在同一事务中保存问题、Run 和事件，使用 `expectedRevision` 检测并发修改。Rust 校验回执中的版本、位置及 ID 后推进本地游标。网络请求失败或网关暂时不可用时，桌面端最多原样重发一次写入，模型和工具不重复执行。若仍无法确认保存结果，请重新登录核对云端记录。
+3. `agent_list_sessions` 按最近保存时间排序。`agent_load_session` 返回所有问题和对应的执行结果。界面恢复失败原因、取消状态和统计，展开执行历史时再读取中断前的部分文字和工具事件。仅选中的成功回答进入下一次模型请求，摘要的 `covered` 也只计入这些回答。历史回放不会再次调用模型或工具。
 4. 展示记录包含各轮可见文字、Token 统计、工具名称、允许展示的参数及执行状态。原始参数分片、预览、工具结果和内部推理协议项不写入展示记录。用户消息和模型回答本身可能包含敏感信息。
 5. `session_disconnect` 释放当前窗口的内存状态。`agent_delete_session` 删除所选会话及其摘要，并通过外键级联删除问答。独立 Rust 示例和省略 `sessionId` 的任务不写入云端历史。
 
@@ -158,10 +178,10 @@ Session 保存完整的成功问答。每次发送时，`context/builder.rs` 从
 
 ### 桌面端调用
 
-1. `Home.vue` 调用 `src/api/tauri/agent.ts` 的 `runAgent(model, message, onProgress, signal, sessionId)`。每次发送创建独立的 Tauri Channel，调用 `agent_run`。Rust 复用桌面客户端，每次按当前会话组装 `AgentRuntime`。省略 `sessionId` 可运行独立任务。
+1. `Home.vue` 调用 `src/api/tauri/agent.ts` 的 `runAgent(model, message, onProgress, signal, sessionId, retryRunId?)`。每次发送创建独立的 Tauri Channel，调用 `agent_run`。Rust 复用桌面客户端，每次按当前会话组装 `AgentRuntime`。省略 `sessionId` 可运行独立任务。
 2. `TauriEventSink` 实现 `AgentEventSink`，把事件按 camelCase 发送给当前窗口。聊天页按 `round` 组织内容，按 `callId` 更新工具状态和参数。工具通过 `Tool::display_arguments` 指定可展示的字段，默认不公开。计算器展示 `operator`、`arg1` 和 `arg2`，文件工具只公开授权的逻辑文件名。原始参数分片、文件正文和工具返回值不会通过工具事件发送，默认日志不记录参数。
 3. `runStarted` 表示任务已登记。点击停止或离开页面时，前端通过 `agent_cancel` 传入 `channelId`，Rust 按窗口和通道查找取消令牌。若提前点击停止，前端会在收到登记事件后立即发出取消请求。
-4. 成功时前端等待 `runCompleted` 和命令返回的最终答案，用答案校正最后一轮。取消和运行错误分别通过 `runCancelled` 和 `runFailed` 通知，命令返回 `null`。配置、模型选择或 IPC 错误由命令直接报告。
+4. 成功时前端等待 `runCompleted` 和命令返回的最终答案，用答案校正最后一轮。取消和运行错误分别通过 `runCancelled` 和 `runFailed` 通知，前端仍会等待命令确认写入并返回 `null`。保存失败通过命令错误上报。配置、模型选择或 IPC 错误由命令直接报告。
 
 ### 流式事件
 
@@ -275,12 +295,12 @@ npm run tauri build
 - `src/main.ts`：Vue 应用入口；全局样式为 `src/styles.css`。
 - `src-tauri/src/`：Rust 入口。
 - `src-tauri/src/api_config.rs` 负责模型 API 配置和校验。
-- [src-tauri/src/database.rs](src-tauri/src/database.rs) 是服务端数据接口的模块入口。`database/client.rs` 管理 HTTP 客户端、账号核对和令牌，`database/models.rs` 定义请求与响应类型，`database/history.rs` 实现会话读写。新增业务接口时，可在同目录添加模块并为 `DatabaseClient` 实现对应方法，复用带鉴权的 `get` 和 `request`。
+- [src-tauri/src/database.rs](src-tauri/src/database.rs) 是服务端数据接口的模块入口。`database/client.rs` 管理 HTTP 客户端、账号核对和令牌，`database/models.rs` 定义请求与响应类型，`database/history.rs` 负责会话查询和删除，`database/runs.rs` 负责运行结果提交、选择回答与回执校验。新增业务接口时，可在同目录添加模块并为 `DatabaseClient` 实现对应方法，复用带鉴权的 `get` 和 `request`。
 - `src-tauri/src/llm.rs`：LLM 模块入口。
 - `src-tauri/src/llm/responses.rs`：Responses 文本、多轮历史和工具调用。
 - `src-tauri/src/llm/responses_structured.rs`：结构化输出调用和行动计划解析。
 - [commands.rs](src-tauri/src/commands.rs) 声明命令模块。[lib.rs](src-tauri/src/lib.rs) 注册对外的 IPC 命令。
-- [commands/agent.rs](src-tauri/src/commands/agent.rs) 执行和取消 Agent 任务，协调成功问答的保存。[agent/events.rs](src-tauri/src/commands/agent/events.rs) 发送实时事件、合并文本并筛选历史展示记录。
+- [commands/agent.rs](src-tauri/src/commands/agent.rs) 执行和取消 Agent 任务，通过 [agent/persistence.rs](src-tauri/src/commands/agent/persistence.rs) 组装运行结果并保存。[agent/events.rs](src-tauri/src/commands/agent/events.rs) 发送实时事件、合并文本并筛选历史展示记录。
 - [commands/history.rs](src-tauri/src/commands/history.rs) 处理历史连接、令牌同步和会话的创建、恢复、删除。
 - [commands/response.rs](src-tauri/src/commands/response.rs) 提供独立的纯文本请求、流式响应和取消命令。
 - [commands/state.rs](src-tauri/src/commands/state.rs) 管理模型配置、窗口登录绑定与会话状态。[commands/streams.rs](src-tauri/src/commands/streams.rs) 按窗口和通道编号登记取消令牌，任务结束或被丢弃时释放登记。

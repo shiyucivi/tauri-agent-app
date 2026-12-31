@@ -1,8 +1,21 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { AgentProgress } from "./agent";
+import type { RunErrorCode } from "./agent";
+import type { RunMetrics } from "./runs";
 
 export type SessionInfo = { id: string; title: string; model: string };
-export type SavedExchange = { user: string; assistant: string; events: AgentProgress[] };
+export type AnswerVersion = { runId: string; model: string };
+export type SavedExchange = {
+  versions: AnswerVersion[];
+  exchangeId: string;
+  runId: string;
+  model: string;
+  user: string;
+  metrics: RunMetrics;
+} & (
+  | { status: "succeeded"; assistant: string; errorCode: null }
+  | { status: "failed"; assistant: null; errorCode: RunErrorCode }
+  | { status: "cancelled"; assistant: null; errorCode: null }
+);
 
 type HistoryCredentials = { apiUrl: string; accessToken: string; userId: string };
 
@@ -20,6 +33,10 @@ export function disconnectHistory(connectionId: string) {
 
 export function openSession(connectionId: string, sessionId: string) {
   return invoke<SavedExchange[]>("session_open", { connectionId, sessionId });
+}
+
+export function selectAnswer(connectionId: string, sessionId: string, displayedRunId: string, runId: string) {
+  return invoke<SavedExchange>("session_select_run", { connectionId, sessionId, displayedRunId, runId });
 }
 
 export function createSession(connectionId: string): Promise<string> {

@@ -1,7 +1,7 @@
 use super::{
     ModelState, agent_request, attach_history, channel, chunk,
     fixtures::{self, config, response},
-    mock_history,
+    mock_history, receipt,
 };
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -42,16 +42,15 @@ async fn desktop_agent_streams_rounds_and_calculator_without_private_arguments()
     ])
     .await;
     let state = ModelState::new(config(url));
-    let (client, db) =
-        mock_history(uuid::Uuid::new_v4(), vec![("204 No Content", Value::Null)]).await;
+    let (client, db) = mock_history(uuid::Uuid::new_v4(), vec![receipt(0, 1)]).await;
     attach_history(&state, client);
     let (channel, events) = channel();
     let session = state.sessions.create("main");
     let answer = state
-        .run_agent("main", Some(session), agent_request("2 * 3"), channel)
+        .run_agent("main", Some(session), None, agent_request("2 * 3"), channel)
         .await
         .unwrap();
-    assert_eq!(answer.as_deref(), Some("6"));
+    assert_eq!(answer.answer.as_deref(), Some("6"));
     let turn = state.sessions.begin("main", session).unwrap();
     assert_eq!(turn.history().len(), 1);
     assert_eq!(turn.history()[0].user, "2 * 3");
@@ -113,9 +112,15 @@ async fn desktop_agent_streams_rounds_and_calculator_without_private_arguments()
     assert!(
         writes[0]
             .0
-            .starts_with(&format!("POST /api/sessions/{session}/exchanges "))
+            .starts_with(&format!("POST /api/sessions/{session}/runs "))
     );
     assert_eq!(writes[0].1["assistant"], "6");
+    assert_eq!(&writes[0].1["runId"], id);
+    assert_eq!(writes[0].1["status"], "succeeded");
+    assert!(writes[0].1["startedAtMs"].as_u64().unwrap() > 0);
+    let saved = answer.saved.unwrap();
+    assert_eq!(writes[0].1["durationMs"], saved.duration_ms);
+    assert_eq!(writes[0].1["runId"], saved.run_id.to_string());
     let log = &writes[0].1["events"];
     assert_eq!(log[1]["content"], "先计算");
     assert_eq!(log[2]["usage"]["totalTokens"], 101);
@@ -137,9 +142,10 @@ async fn desktop_agent_reports_failure_and_cleans_up_disconnected_channels() {
     let (events, receiver) = channel();
     assert_eq!(
         state
-            .run_agent("main", None, agent_request(" "), events)
+            .run_agent("main", None, None, agent_request(" "), events)
             .await
-            .unwrap(),
+            .unwrap()
+            .answer,
         None
     );
     let messages = receiver.try_iter().collect::<Vec<_>>();
@@ -149,7 +155,7 @@ async fn desktop_agent_reports_failure_and_cleans_up_disconnected_channels() {
     let broken = tauri::ipc::Channel::new(|_| Err(std::io::Error::other("closed").into()));
     assert!(
         state
-            .run_agent("main", None, agent_request("test"), broken)
+            .run_agent("main", None, None, agent_request("test"), broken)
             .await
             .is_err()
     );
@@ -165,8 +171,16 @@ async fn desktop_agent_cancel_is_scoped_to_the_requesting_webview() {
     )));
     let (events, receiver) = channel();
     let id = events.id();
+    let (client, db) = mock_history(uuid::Uuid::new_v4(), vec![receipt(0, 1)]).await;
+    attach_history(&state, client);
     let session_id = state.sessions.create("main");
-    let run = state.run_agent("main", Some(session_id), agent_request("test"), events);
+    let run = state.run_agent(
+        "main",
+        Some(session_id),
+        None,
+        agent_request("test"),
+        events,
+    );
     let cancel = async {
         let (_socket, _) = listener.accept().await.unwrap();
         assert!(!state.streams.cancel("other", id));
@@ -175,10 +189,22 @@ async fn desktop_agent_cancel_is_scoped_to_the_requesting_webview() {
     let (result, ()) = timeout(Duration::from_secs(5), async { tokio::join!(run, cancel) })
         .await
         .unwrap();
-    assert_eq!(result.unwrap(), None);
+    let outcome = result.unwrap();
+    assert_eq!(outcome.answer, None);
+    assert!(outcome.saved.is_some());
     let events = receiver.try_iter().collect::<Vec<_>>();
     assert_eq!(events.len(), 3);
     assert_eq!(events[2]["type"], "runCancelled");
+    let writes = db.await.unwrap();
+    assert_eq!(writes[0].1["runId"], events[0]["runId"]);
+    assert_eq!(writes[0].1["status"], "cancelled");
+    assert!(writes[0].1["assistant"].is_null());
+    assert!(writes[0].1["errorCode"].is_null());
+    assert_eq!(writes[0].1["events"][0]["type"], "roundStarted");
+    assert_eq!(
+        state.sessions.begin("main", session_id).unwrap().revision(),
+        1
+    );
     assert!(
         state
             .sessions
@@ -199,7 +225,8 @@ async fn dropping_an_in_flight_agent_releases_the_stream_and_turn() {
     )));
     let session = state.sessions.create("main");
     let (events, _receiver) = channel();
-    let mut run = Box::pin(state.run_agent("main", Some(session), agent_request("test"), events));
+    let mut run =
+        Box::pin(state.run_agent("main", Some(session), None, agent_request("test"), events));
     assert!(futures::poll!(&mut run).is_pending());
     assert!(!state.streams.is_empty());
     assert!(state.sessions.begin("main", session).is_err());

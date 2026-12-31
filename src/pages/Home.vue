@@ -8,10 +8,15 @@ import UDropdownMenu from "@nuxt/ui/components/DropdownMenu.vue";
 import UIcon from "@nuxt/ui/components/Icon.vue";
 import USelect from "@nuxt/ui/components/Select.vue";
 import type { DropdownMenuItem } from "@nuxt/ui";
-import { runAgent, type AgentProgress, type RoundMetrics, type ToolArguments } from "../api/tauri/agent";
+import { AgentRunFailure, failureMessage, runAgent, type SavedRun } from "../api/tauri/agent";
 import {
-  connectHistory, createSession, deleteSession, disconnectHistory, openSession, refreshHistory,
+  connectHistory, createSession, deleteSession, disconnectHistory, openSession, refreshHistory, selectAnswer, type AnswerVersion, type SavedExchange,
 } from "../api/tauri/history";
+import { closePendingTools, updateReply, type Round } from "../state/reply";
+import { formatDuration, formatUsage } from "../state/runMetrics";
+import ReplyRounds from "../components/ReplyRounds.vue";
+import RunHistory from "../components/RunHistory.vue";
+import ReplyActions from "../components/ReplyActions.vue";
 import TokenSummary from "../components/TokenSummary.vue";
 import { auth, currentUser, signOut } from "../state/auth";
 
@@ -19,28 +24,18 @@ defineOptions({ name: "Home" });
 const user = currentUser.value!;
 
 const models = ["qwen3.8-flash", "qwen3.8-max"];
-const toolLabels = {
-  generating: "正在准备",
-  ready: "等待执行",
-  running: "执行中",
-  succeeded: "已完成",
-  failed: "失败",
-  stopped: "已停止",
-  skipped: "未执行",
+type Reply = {
+  role: "assistant";
+  rounds: Round[];
+  waiting: boolean;
+  cancelled: boolean;
+  failure?: string;
+  runId?: string;
+  exchangeId?: string;
+  durationMs?: number | null;
+  metrics?: SavedExchange["metrics"];
+  versions: AnswerVersion[];
 };
-const toolStages = {
-  toolCallGenerating: "generating",
-  toolCallReady: "ready",
-  toolCallStarted: "running",
-} as const;
-type ToolProgress = {
-  callId: string;
-  name: string;
-  status: keyof typeof toolLabels;
-  parameters?: { values: ToolArguments; preview: boolean };
-};
-type Round = { number: number; content: string; tools: ToolProgress[]; metrics?: RoundMetrics };
-type Reply = { role: "assistant"; rounds: Round[]; waiting: boolean; cancelled: boolean };
 type Message = { role: "user"; content: string } | Reply;
 type Conversation = {
   key: number;
@@ -54,13 +49,14 @@ type Conversation = {
   streaming: boolean;
   stopping: boolean;
   deleting: boolean;
+  selecting: boolean;
   history: "unopened" | "loading" | "ready" | "failed";
 };
 let nextKey = 0;
 function newConversation(model: string): Conversation {
   return reactive<Conversation>({
     key: ++nextKey, title: "", messages: [], draft: "", model, error: "",
-    response: null, streaming: false, stopping: false, deleting: false, history: "ready",
+    response: null, streaming: false, stopping: false, deleting: false, selecting: false, history: "ready",
   });
 }
 const current = shallowRef(newConversation(models[0]!));
@@ -74,7 +70,7 @@ const userMenuOpen = ref(false);
 const connectionId = crypto.randomUUID();
 const connecting = ref(false);
 const historyError = ref("");
-const blocked = computed(() => connecting.value || !!historyError.value || current.value.history !== "ready");
+const blocked = computed(() => current.value.selecting || connecting.value || !!historyError.value || current.value.history !== "ready");
 let disposed = false;
 let connected = false;
 
@@ -142,17 +138,8 @@ async function selectConversation(chat: Conversation) {
       const saved = await openSession(connectionId, chat.sessionId);
       if (disposed) return;
       const restored: Message[] = [];
-      for (const { user, assistant, events } of saved) {
-        const reply: Reply = { role: "assistant", rounds: [], waiting: false, cancelled: false };
-        try {
-          for (const event of events) updateReply(reply, event);
-        } catch {
-          reply.rounds = [];
-        }
-        if (!reply.rounds.length) reply.rounds.push({ number: 1, content: "", tools: [] });
-        reply.rounds[reply.rounds.length - 1]!.content = assistant;
-        reply.waiting = false;
-        restored.push({ role: "user", content: user }, reply);
+      for (const run of saved) {
+        restored.push({ role: "user", content: run.user }, restoreReply(run));
       }
       chat.messages = restored;
       chat.history = "ready";
@@ -174,7 +161,7 @@ function startConversation() {
 }
 
 async function removeConversation(chat: Conversation) {
-  if (chat.response || chat.deleting || chat.history === "loading") return;
+  if (chat.response || chat.selecting || chat.deleting || chat.history === "loading") return;
   chat.deleting = true;
   try {
     if (chat.sessionId && !await deleteSession(connectionId, chat.sessionId)) throw new Error();
@@ -192,75 +179,59 @@ async function removeConversation(chat: Conversation) {
   }
 }
 
-function closePendingTools(reply: Reply) {
-  const round = reply.rounds[reply.rounds.length - 1];
-  if (!round) return;
-  for (const tool of round.tools) {
-    if (tool.status === "generating" || tool.status === "ready") {
-      tool.status = reply.cancelled ? "stopped" : "skipped";
-    } else if (tool.status === "running") {
-      tool.status = reply.cancelled ? "stopped" : "failed";
-    }
-  }
+function restoreReply(run: SavedExchange): Reply {
+  return {
+    role: "assistant", waiting: false, cancelled: run.status === "cancelled",
+    runId: run.runId, exchangeId: run.exchangeId, versions: run.versions,
+    metrics: run.metrics, durationMs: run.metrics.durationMs,
+    rounds: run.status === "succeeded" ? [{ number: run.metrics.rounds || 1, content: run.assistant, tools: [] }] : [],
+    failure: run.status === "failed" ? failureMessage(run.errorCode) : undefined,
+  };
 }
 
-function updateReply(reply: Reply, event: AgentProgress) {
-  if (event.type === "runStarted") return;
-  if (event.type === "roundStarted") {
-    closePendingTools(reply);
-    reply.rounds.push({ number: event.round, content: "", tools: [] });
-    reply.waiting = true;
-    return;
-  }
-  const round = reply.rounds[event.round - 1]!;
-  reply.waiting = false;
-  switch (event.type) {
-    case "roundCompleted":
-      round.metrics = { usage: event.usage, context: event.context };
-      break;
-    case "textDelta":
-      round.content += event.content;
-      break;
-    case "toolCallGenerating":
-    case "toolCallReady":
-    case "toolCallStarted":
-    case "toolCallFinished": {
-      const status = event.type === "toolCallFinished"
-        ? (event.success ? "succeeded" : "failed")
-        : toolStages[event.type];
-      // Some providers only report calls in the completed response.
-      let tool = round.tools.find((item) => item.callId === event.callId);
-      if (!tool) {
-        tool = { callId: event.callId, name: event.name, status };
-        round.tools.push(tool);
-      }
-      tool.name = event.name;
-      tool.status = status;
-      if ("arguments" in event) {
-        // Always replace the preview, even when the final arguments cannot be shown.
-        tool.parameters = event.arguments
-          ? { values: event.arguments, preview: event.type === "toolCallReady" }
-          : undefined;
-      }
-      break;
-    }
-  }
-}
-
-async function sendMessage() {
+async function switchVersion(displayed: Reply, runId: string) {
   const chat = current.value;
-  const text = chat.draft.trim();
+  if (blocked.value || chat.response || chat.deleting || !chat.sessionId || !displayed.runId
+      || chat.messages[chat.messages.length - 1] !== displayed || !displayed.versions.some((v) => v.runId === runId)) return;
+  chat.selecting = true;
+  chat.error = "";
+  try {
+    const chosen = await selectAnswer(connectionId, chat.sessionId, displayed.runId, runId);
+    if (disposed) return;
+    chat.messages[chat.messages.length - 1] = restoreReply(chosen);
+    if (models.includes(chosen.model)) chat.model = chosen.model;
+    conversations.value = [chat, ...conversations.value.filter((item) => item !== chat)];
+    if (current.value === chat) void scrollMessages();
+  } catch (error) {
+    chat.error = typeof error === "string" ? error : "无法切换回答版本，请重新加载对话。";
+  } finally {
+    chat.selecting = false;
+  }
+}
+
+async function sendMessage(previous?: Reply, model = current.value.model) {
+  const chat = current.value;
+  const question = chat.messages[chat.messages.length - 2];
+  if (previous && (!previous.runId || chat.messages[chat.messages.length - 1] !== previous || question?.role !== "user")) return;
+  const text = previous && question?.role === "user" ? question.content : chat.draft.trim();
   if (!text || chat.response || chat.deleting || blocked.value || !currentUser.value) return;
+  chat.model = model;
   const response = new AbortController();
   chat.response = response;
   chat.error = "";
   confirmDelete.value = null;
   if (!chat.title) chat.title = Array.from(text.replace(/\s+/g, " ")).slice(0, 36).join("");
   conversations.value = [chat, ...conversations.value.filter((item) => item !== chat)];
-  chat.messages.push({ role: "user", content: text });
-  const reply = reactive<Reply>({ role: "assistant", rounds: [], waiting: true, cancelled: false });
-  chat.messages.push(reply);
-  chat.draft = "";
+  const reply = reactive<Reply>({ role: "assistant", rounds: [], waiting: true, cancelled: false, versions: [] });
+  if (previous) {
+    chat.messages[chat.messages.length - 1] = reply;
+  } else {
+    chat.messages.push({ role: "user", content: text }, reply);
+    chat.draft = "";
+  }
+  const onSaved = (saved: SavedRun) => {
+    if (chat.response === response) Object.assign(reply, saved);
+  };
   void scrollMessages();
 
   try {
@@ -280,13 +251,23 @@ async function sendMessage() {
       },
       response.signal,
       chat.sessionId,
+      previous?.runId,
+      onSaved,
     );
     if (chat.response !== response) return;
-    if (answer === null) reply.cancelled = true;
-    else reply.rounds[reply.rounds.length - 1]!.content = answer;
+
+    if (answer === null) {
+      reply.cancelled = true;
+    } else {
+      if (!reply.rounds.length) reply.rounds.push({ number: 1, content: "", tools: [] });
+      reply.rounds[reply.rounds.length - 1]!.content = answer;
+      if (reply.runId) reply.versions = [...(previous?.versions ?? []), { runId: reply.runId, model }];
+    }
   } catch (error) {
     if (chat.response === response) {
-      chat.error = typeof error === "string"
+      if (error instanceof AgentRunFailure) {
+        reply.failure = error.message;
+      } else chat.error = typeof error === "string"
         ? error
         : error instanceof Error ? error.message : "模型调用失败，请在 Tauri 桌面应用中重试。";
     }
@@ -294,7 +275,11 @@ async function sendMessage() {
     if (chat.response === response) {
       reply.waiting = false;
       closePendingTools(reply);
-      if (!reply.cancelled && !reply.rounds.some((round) => round.content.trim() || round.tools.length)) {
+      if (previous && (!reply.runId || (previous.versions.length && !reply.versions.length))) {
+        // An unsuccessful regeneration must leave the selected answer in place.
+        chat.messages[chat.messages.length - 1] = previous;
+        if (!chat.error) chat.error = reply.failure ?? "已停止重新生成，保留原回答。";
+      } else if (!reply.cancelled && !reply.failure && !reply.rounds.some((round) => round.content.trim() || round.tools.length)) {
         chat.messages.pop();
       }
       chat.response = null;
@@ -409,34 +394,21 @@ async function scrollMessages() {
             </div>
             <p v-if="message.role === 'user'" class="rounded-2xl bg-elevated px-4 py-2.5 text-sm leading-7 whitespace-pre-wrap wrap-anywhere">{{ message.content }}</p>
             <template v-else>
-              <div v-for="round in message.rounds" :key="round.number" :data-round="round.number">
-                <p v-if="round.content" class="text-sm leading-7 whitespace-pre-wrap wrap-anywhere">{{ round.content }}</p>
-                <div
-                  v-for="tool in round.tools"
-                  :key="tool.callId"
-                  class="my-2 w-fit max-w-full overflow-hidden rounded-lg border border-default text-xs text-muted"
-                  :data-tool="tool.name"
-                >
-                  <div class="flex flex-wrap items-center gap-2 px-2.5 py-1.5">
-                    <span v-if="tool.status === 'generating' || tool.status === 'running'" aria-hidden="true" class="i-lucide-loader-circle size-4 shrink-0 motion-safe:animate-spin" />
-                    <span v-else-if="tool.status === 'ready'" aria-hidden="true" class="i-lucide-clock size-4 shrink-0" />
-                    <span v-else aria-hidden="true" class="size-4 shrink-0" :class="tool.name === 'calculator' ? 'i-lucide-calculator' : 'i-lucide-wrench'" />
-                    <span class="min-w-0 wrap-anywhere">{{ tool.name }}</span>
-                    <span class="ms-auto" :class="{ 'text-error': tool.status === 'failed', 'text-success': tool.status === 'succeeded' }">{{ toolLabels[tool.status] }}</span>
-                  </div>
-                  <div v-if="tool.parameters" class="flex flex-wrap items-baseline gap-x-3 gap-y-1 border-t border-default bg-muted/40 px-2.5 py-2">
-                    <span>{{ tool.parameters.preview ? "参数预览" : "调用参数" }}</span>
-                    <dl class="flex min-w-0 flex-wrap gap-x-3 gap-y-1 font-mono">
-                      <div v-for="(value, key) in tool.parameters.values" :key="key" class="min-w-0 wrap-anywhere">
-                        <dt class="inline">{{ key }} = </dt><dd class="inline text-default">{{ value }}</dd>
-                      </div>
-                    </dl>
-                  </div>
-                </div>
-              </div>
+              <ReplyRounds :rounds="message.rounds" />
               <p v-if="message.waiting" class="text-sm leading-7 text-muted">正在思考…</p>
               <p v-if="message.cancelled" class="mt-1 text-xs text-muted">已停止输出</p>
-              <TokenSummary :rounds="message.rounds" />
+              <p v-if="message.failure" class="mt-1 text-xs text-error" role="alert">{{ message.failure }}</p>
+              <p v-if="message.metrics" class="mt-2 text-xs leading-5 text-muted tabular-nums">{{ formatUsage(message.metrics) }}</p>
+              <TokenSummary v-else :rounds="message.rounds" :finished="!!message.runId" />
+              <RunHistory v-if="message.runId && message.exchangeId" :key="message.runId"
+                :connection-id="connectionId" :exchange-id="message.exchangeId" :displayed-run-id="message.runId"
+                :duration="formatDuration(message.durationMs ?? null)" />
+              <ReplyActions
+                v-if="index === messages.length - 1 && message.runId && !isSending"
+                :versions="message.versions" :run-id="message.runId" :model="current.model" :models="models"
+                :disabled="blocked || current.deleting" :selecting="current.selecting"
+                @retry="sendMessage(message, $event)" @select="switchVersion(message, $event)"
+              />
             </template>
           </article>
         </section>
@@ -453,13 +425,13 @@ async function scrollMessages() {
           color="neutral"
           class="shrink-0 rounded-2xl p-3"
           :ui="{ footer: 'justify-between gap-2', base: 'resize-none text-sm leading-6' }"
-          @submit="sendMessage"
+          @submit="sendMessage()"
         >
           <template #footer>
             <USelect
               v-model="current.model"
               :items="models"
-              :disabled="isSending"
+              :disabled="isSending || current.selecting"
               :content="{ side: 'top', align: 'start', sideOffset: 8 }"
               aria-label="选择模型"
               color="neutral"

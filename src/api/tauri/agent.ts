@@ -15,9 +15,19 @@ const errors = {
   cancelled: "任务已停止。",
 };
 
+export type RunErrorCode = Exclude<keyof typeof errors, "cancelled">;
+
+export function failureMessage(code: RunErrorCode) {
+  return errors[code] ?? "Agent 运行失败。";
+}
+
+export class AgentRunFailure extends Error {}
+
 type ToolCall = { round: number; callId: string; name: string };
 export type ToolArguments = Record<string, unknown>;
-type TokenUsage = { inputTokens: number; outputTokens: number; totalTokens: number };
+export type TokenUsage = { inputTokens: number; outputTokens: number; totalTokens: number };
+export type SavedRun = { exchangeId: string; runId: string; durationMs: number };
+type RunOutcome = { answer: string | null; saved: SavedRun | null };
 export type RoundMetrics = {
   usage: TokenUsage | null;
   context: {
@@ -41,7 +51,7 @@ export type AgentProgress = { runId: string } & (
 type AgentEvent = AgentProgress | ({ runId: string } & (
   | { type: "runCompleted"; rounds: number; toolCalls: number }
   | { type: "runCancelled" }
-  | { type: "runFailed"; error: keyof typeof errors }
+  | { type: "runFailed"; error: RunErrorCode }
 ));
 
 /** Returns the final round's complete answer, or null when stopped. */
@@ -51,6 +61,8 @@ export async function runAgent(
   onProgress: (event: AgentProgress) => void,
   signal?: AbortSignal,
   sessionId?: string,
+  retryRunId?: string,
+  onSaved?: (saved: SavedRun) => void,
 ): Promise<string | null> {
   if (signal?.aborted) return null;
   const onEvent = new Channel<AgentEvent>();
@@ -59,7 +71,7 @@ export async function runAgent(
   let started = false;
   let finished = false;
   let cancel: (() => void) | undefined;
-  const terminal = new Promise<"runCompleted" | "runCancelled">((resolve, reject) => {
+  const terminal = new Promise<"runCompleted" | "runCancelled" | AgentRunFailure>((resolve, reject) => {
     // RunStarted acknowledges that Rust has registered this channel for cancellation.
     cancel = () => {
       if (started && !finished) {
@@ -77,15 +89,17 @@ export async function runAgent(
           return;
         case "runFailed":
           finished = true;
-          if (signal?.aborted) resolve("runCancelled");
-          else reject(new Error(errors[event.error] ?? "Agent 运行失败。"));
+          // A model failure still has a pending history commit. Wait for the IPC
+          // result so storage errors surface and the turn lock has been released.
+          if (signal?.aborted && !sessionId) resolve("runCancelled");
+          else resolve(new AgentRunFailure(failureMessage(event.error)));
           return;
         case "runStarted":
           started = true;
           if (signal?.aborted) cancel?.();
           break;
       }
-      if (signal?.aborted) {
+      if (signal?.aborted && !(sessionId && event.type === "runStarted")) {
         if (sessionId) afterStop.push(event);
         return;
       }
@@ -101,10 +115,14 @@ export async function runAgent(
 
   try {
     // The IPC return value and ordered channel events can arrive in either order.
-    const [status, answer] = await Promise.all([
+    const [status, { answer, saved }] = await Promise.all([
       terminal,
-      invoke<string | null>("agent_run", { model, message, onEvent, sessionId }),
+      invoke<RunOutcome>("agent_run", {
+        model, message, onEvent, sessionId, ...(retryRunId ? { retryRunId } : {}),
+      }),
     ]);
+    if (saved) onSaved?.(saved);
+    if (status instanceof AgentRunFailure) throw status;
     if (status === "runCancelled" || (signal?.aborted && answer === null)) return null;
     if (answer === null) throw new Error(errors.emptyAnswer);
     for (const event of afterStop) onProgress(event);

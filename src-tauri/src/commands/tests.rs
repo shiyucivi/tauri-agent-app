@@ -53,6 +53,13 @@ fn agent_request(message: &str) -> AgentRequest {
     }
 }
 
+fn receipt(position: usize, revision: u64) -> (&'static str, Value) {
+    (
+        "200 OK",
+        json!({"position":position,"revision":revision,"exchangeId":uuid::Uuid::new_v4(),"runId":"$RUN_ID"}),
+    )
+}
+
 async fn mock_history(
     owner: uuid::Uuid,
     responses: Vec<(&str, Value)>,

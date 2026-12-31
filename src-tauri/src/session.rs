@@ -2,5 +2,6 @@
 mod manager;
 mod types;
 
+pub(crate) use manager::{History, LastExchange};
 pub use manager::{SessionManager, SessionTurn};
 pub use types::{Exchange, SessionError};

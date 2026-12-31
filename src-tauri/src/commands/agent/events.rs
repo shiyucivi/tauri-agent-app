@@ -32,14 +32,16 @@ impl TauriEventSink {
         if self.disconnected.into_inner() {
             return Err(InvokeError::from("无法向聊天窗口发送 Agent 事件。"));
         }
-        let (Some(history), Some(final_round)) = (self.history, final_round) else {
+        let Some(history) = self.history else {
             return Ok(Vec::new());
         };
         let mut events = history.into_inner().unwrap();
-        // The final answer is already saved in the exchange.
-        events.retain(
-            |event| !matches!(event, AgentEvent::TextDelta { round, .. } if *round == final_round),
-        );
+        // Only successes have an authoritative answer. Keep interrupted text for replay.
+        if let Some(final_round) = final_round {
+            events.retain(
+                |event| !matches!(event, AgentEvent::TextDelta { round, .. } if *round == final_round),
+            );
+        }
         Ok(events)
     }
 }

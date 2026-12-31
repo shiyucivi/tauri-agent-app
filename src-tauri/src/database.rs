@@ -2,6 +2,9 @@
 mod client;
 mod history;
 mod models;
+mod runs;
 
 pub(crate) use client::DatabaseClient;
-pub(crate) use models::{AppendExchange, SavedExchange, SessionInfo};
+pub(crate) use models::{
+    CommitRun, EventPage, RunDetail, RunInfo, RunStatus, SavedExchange, SessionInfo,
+};

@@ -1,7 +1,7 @@
 use thiserror::Error;
 
 /// Public, log-safe failure categories. Tool failures are returned to the model separately.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Error, serde::Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Error, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum AgentError {
     #[error("Model and message must not be empty")]

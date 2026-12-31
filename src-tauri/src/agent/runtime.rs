@@ -41,7 +41,19 @@ impl AgentRuntime {
         cancellation: CancellationToken,
         events: &dyn AgentEventSink,
     ) -> Result<AgentResult, AgentError> {
-        let run_id = Uuid::new_v4();
+        self.run_with_id(Uuid::new_v4(), request, history, cancellation, events)
+            .await
+    }
+
+    // Allocate the ID before validation so even a zero-round failure can be persisted.
+    pub(crate) async fn run_with_id(
+        &self,
+        run_id: Uuid,
+        request: AgentRequest,
+        history: &[Exchange],
+        cancellation: CancellationToken,
+        events: &dyn AgentEventSink,
+    ) -> Result<AgentResult, AgentError> {
         let started = Instant::now();
         events.emit(AgentEvent::RunStarted { run_id });
         let result = tokio::select! {

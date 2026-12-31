@@ -17,7 +17,7 @@ function mockAgent(answer) {
     }
     assert.equal(command, "agent_run");
     channel = args.onEvent;
-    return answer;
+    return Promise.resolve(answer).then(answer => ({ answer, saved: null }));
   });
   return {
     get id() { return channel.id; },
@@ -91,4 +91,22 @@ test("an already stopped task never invokes Rust, and IPC failures reject withou
   assert.equal(calls, 0);
   await assert.rejects(runAgent("qwen3.8-flash", "测试", () => {}), /配置错误/);
   assert.equal(calls, 1);
+});
+
+test("model failure waits for persistence and a failed write takes precedence", async () => {
+  for (const saved of [true, false]) {
+    const write = Promise.withResolvers();
+    const ipc = mockAgent(write.promise);
+    const result = runAgent("qwen3.8-max", "测试", () => {}, undefined, "session-1");
+    let settled = false;
+    const check = assert.rejects(result, saved ? /模型连接中断/ : /保存失败/).then(() => { settled = true; });
+    ipc.emit(0, "runStarted");
+    ipc.emit(1, "runFailed", { error: "streamInterrupted" });
+    ipc.close(2);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(settled, false);
+    if (saved) write.resolve(null);
+    else write.reject(new Error("保存失败"));
+    await check;
+  }
 });
